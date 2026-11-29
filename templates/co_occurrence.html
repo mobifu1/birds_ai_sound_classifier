@@ -1,0 +1,2187 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <title>Auftreten &amp; Vergesellschaftung (Co-Occurrence)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <style>
+        .co-hero {
+            background: linear-gradient(135deg, #1a2d42 0%, #101e2b 100%);
+            border: 1px solid #37474f;
+            border-radius: 12px;
+            padding: 20px 24px;
+            margin-bottom: 18px;
+            text-align: left;
+        }
+        .co-hero h3 {
+            margin: 0 0 8px 0;
+            color: #81d4fa;
+            font-size: 1.2em;
+            text-align: center;
+        }
+        .co-hero p {
+            color: #b0bec5;
+            font-size: 0.96em;
+            line-height: 1.55;
+            margin: 0 auto;
+            max-width: 980px;
+            text-align: center;
+        }
+        .method-details {
+            margin-top: 12px;
+            background: rgba(0, 0, 0, 0.25);
+            border: 1px solid #37474f;
+            border-radius: 8px;
+            padding: 10px 15px;
+            color: #cfd8dc;
+            font-size: 0.9em;
+            line-height: 1.55;
+        }
+        .method-details summary {
+            cursor: pointer;
+            color: #81d4fa;
+            font-weight: bold;
+            text-align: center;
+            user-select: none;
+        }
+        .method-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 12px;
+            margin-top: 12px;
+        }
+        .method-box {
+            background: #1c2830;
+            border: 1px solid #32444f;
+            border-radius: 6px;
+            padding: 10px 12px;
+        }
+        .method-box strong {
+            color: #fff;
+            display: block;
+            margin-bottom: 4px;
+        }
+
+        .controls-bar {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 14px;
+            margin: 16px 0;
+            flex-wrap: wrap;
+            background: #263238;
+            padding: 14px 18px;
+            border-radius: 10px;
+            border: 1px solid #37474f;
+        }
+        .ctrl-group {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+        }
+        .ctrl-group label {
+            color: #cfd8dc;
+            font-weight: bold;
+            font-size: 0.92em;
+            white-space: nowrap;
+        }
+        .co-select {
+            padding: 8px 11px;
+            font-size: 0.95em;
+            border-radius: 5px;
+            border: 1px solid #546e7a;
+            background-color: #37474f;
+            color: #ffffff;
+        }
+        .co-select:focus {
+            outline: none;
+            border-color: #81d4fa;
+        }
+        .co-btn {
+            padding: 8px 15px;
+            border-radius: 5px;
+            border: none;
+            background: #4caf50;
+            color: #fff;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .co-btn:hover {
+            background: #43a047;
+        }
+        .co-btn-secondary {
+            background: #455a64;
+        }
+        .co-btn-secondary:hover {
+            background: #546e7a;
+        }
+
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+        .kpi-card {
+            background: #263238;
+            border: 1px solid #37474f;
+            border-radius: 9px;
+            padding: 12px 10px;
+            text-align: center;
+        }
+        .kpi-val {
+            font-size: 1.5em;
+            font-weight: bold;
+            color: #ffffff;
+        }
+        .kpi-lbl {
+            font-size: 0.84em;
+            color: #b0bec5;
+            margin-top: 3px;
+        }
+        .kpi-sub {
+            font-size: 0.76em;
+            color: #78909c;
+            margin-top: 2px;
+        }
+
+        .focus-banner {
+            display: none;
+            background: rgba(92, 107, 192, 0.2);
+            border: 1px solid #5c6bc0;
+            border-radius: 8px;
+            padding: 9px 15px;
+            margin-bottom: 16px;
+            color: #e8eaf6;
+            font-size: 0.95em;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        /* Tabs */
+        .tab-bar {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 18px;
+        }
+        .tab-btn {
+            padding: 10px 18px;
+            background: #263238;
+            color: #b0bec5;
+            border: 1px solid #37474f;
+            border-radius: 8px;
+            font-weight: bold;
+            font-size: 0.96em;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .tab-btn:hover {
+            background: #314048;
+            color: #fff;
+        }
+        .tab-btn.active {
+            background: #5c6bc0;
+            color: #fff;
+            border-color: #7986cb;
+            box-shadow: 0 2px 10px rgba(92, 107, 192, 0.4);
+        }
+        .tab-panel {
+            display: none;
+        }
+        .tab-panel.active {
+            display: block;
+        }
+
+        /* Cards & Lists */
+        .tri-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+        .quad-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 15px;
+            margin-top: 18px;
+        }
+        .panel-card {
+            background: #263238;
+            border: 1px solid #37474f;
+            border-radius: 10px;
+            padding: 16px;
+            text-align: left;
+        }
+        .panel-card h3 {
+            margin: 0 0 6px 0;
+            font-size: 1.08em;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #37474f;
+        }
+        .panel-desc {
+            color: #90a4ae;
+            font-size: 0.84em;
+            margin: 0 0 10px 0;
+            line-height: 1.4;
+        }
+        .pair-scroll {
+            max-height: 370px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+        .pair-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 8px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .pair-row:hover {
+            background: rgba(255, 255, 255, 0.06);
+        }
+        .pair-row:last-child {
+            border-bottom: none;
+        }
+        .pair-birds {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+            min-width: 0;
+        }
+        .mini-icon {
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            object-fit: contain;
+            background: #fff;
+            flex-shrink: 0;
+        }
+        .mini-placeholder {
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            background: #455a64;
+            color: #cfd8dc;
+            font-size: 11px;
+            font-weight: bold;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .pair-names {
+            font-weight: bold;
+            color: #eceff1;
+            font-size: 0.92em;
+        }
+        .pair-meta {
+            font-size: 0.78em;
+            color: #90a4ae;
+        }
+        .pair-badges {
+            text-align: right;
+            flex-shrink: 0;
+        }
+        .badge {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 12px;
+            font-size: 0.78em;
+            font-weight: bold;
+            white-space: nowrap;
+        }
+        .badge-pos { background: rgba(76, 175, 80, 0.22); color: #81c784; border: 1px solid rgba(76, 175, 80, 0.5); }
+        .badge-neg { background: rgba(244, 67, 54, 0.22); color: #ef9a9a; border: 1px solid rgba(244, 67, 54, 0.5); }
+        .badge-tend { background: rgba(255, 152, 0, 0.22); color: #ffcc80; border: 1px solid rgba(255, 152, 0, 0.5); }
+        .badge-rand { background: rgba(158, 158, 158, 0.2); color: #cfd8dc; border: 1px solid rgba(158, 158, 158, 0.4); }
+        .badge-sep { background: rgba(41, 182, 246, 0.18); color: #81d4fa; border: 1px solid rgba(41, 182, 246, 0.45); }
+
+        /* Canvas Wrappers */
+        .viz-box {
+            background: #263238;
+            border: 1px solid #37474f;
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 20px;
+        }
+        .viz-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 12px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #37474f;
+        }
+        .canvas-stage {
+            position: relative;
+            width: 100%;
+            background: #172026;
+            border: 1px solid #32444f;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+        }
+
+        /* Network Sidebar Layout */
+        .net-layout {
+            display: grid;
+            grid-template-columns: 1fr 310px;
+            gap: 15px;
+        }
+        @media (max-width: 980px) {
+            .net-layout {
+                grid-template-columns: 1fr;
+            }
+        }
+        .net-sidebar {
+            background: #1c272e;
+            border: 1px solid #32444f;
+            border-radius: 8px;
+            padding: 14px;
+            text-align: left;
+            max-height: 620px;
+            overflow-y: auto;
+        }
+
+        /* Floating Tooltip */
+        #co-tooltip {
+            position: fixed;
+            display: none;
+            pointer-events: none;
+            z-index: 9999;
+            background: rgba(15, 23, 30, 0.96);
+            color: #eceff1;
+            border: 1px solid #546e7a;
+            border-radius: 8px;
+            padding: 10px 13px;
+            font-size: 0.85em;
+            line-height: 1.45;
+            max-width: 320px;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+            text-align: left;
+        }
+
+        /* Focus Species Header */
+        .species-profile-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 15px;
+            background: #1c272e;
+            border: 1px solid #37474f;
+            border-radius: 10px;
+            padding: 15px 18px;
+            margin-bottom: 16px;
+            text-align: left;
+        }
+        .sp-avatar {
+            width: 56px;
+            height: 56px;
+            border-radius: 8px;
+            object-fit: contain;
+            background: #fff;
+            border: 1px solid #546e7a;
+        }
+        .sp-tags {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 6px;
+        }
+        .sp-tag {
+            background: #263238;
+            border: 1px solid #455a64;
+            border-radius: 5px;
+            padding: 3px 8px;
+            font-size: 0.82em;
+            color: #cfd8dc;
+        }
+
+        .legend-row {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 18px;
+            flex-wrap: wrap;
+            margin-top: 10px;
+            font-size: 0.85em;
+            color: #b0bec5;
+        }
+        .legend-dot {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 5px;
+            vertical-align: middle;
+        }
+        .section-divider {
+            margin: 10px 0 6px 0;
+            padding-top: 8px;
+            border-top: 1px dashed #455a64;
+            color: #ffcc80;
+            font-size: 0.82em;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="container" style="max-width: 96%;">
+        <div class="header-container">
+            <h1>🤝 Gemeinsames &amp; Getrenntes Auftreten</h1>
+            <div style="margin-top: 10px;">
+                <a href="/" class="button-link" style="background:#546e7a;">&laquo; Zurück zur Übersicht</a>
+                <a href="/species" class="button-link" style="background:#2196f3; margin-left: 8px;">🦉 Spezies-Statistik</a>
+                <a href="/territory" class="button-link" style="background:#ff9800; margin-left: 8px;">🗺️ Revier</a>
+                <a href="/intersection" class="button-link" style="background:#00bcd4; margin-left: 8px;">🔗 Schnittmengen</a>
+            </div>
+        </div>
+
+        <div class="co-hero">
+            <h3>Ökologische Vergesellschaftungs- &amp; Meidungsanalyse (Bereinigt gegen Scheinkorrelationen)</h3>
+            <p>
+                Untersucht auf Basis der gesamten Erkennungsdatenbank, welche Vogelarten in kurzen akustischen Zeitfenstern
+                <strong>überzufällig oft gemeinsam</strong> rufen (z.&nbsp;B. gemischte Trupps, Zugverbände, Stimmstimulation),
+                welche Arten sich trotz gleicher Aktivitätszeit <strong>aus dem Weg gehen / verstummen</strong> und welche Begegnungen
+                lediglich <strong>statistischer Zufall</strong> oder <strong>unterschiedliche Tages-/Jahreszeiten</strong> sind.
+            </p>
+            <details class="method-details">
+                <summary>📐 Wie werden Saisonalität, Tageszeit und Rauschen mathematisch eliminiert? (Methodik einblenden)</summary>
+                <div class="method-grid">
+                    <div class="method-box">
+                        <strong>1. Saisonalität &amp; Zugphänologie</strong>
+                        Jedes Zeitfenster wird ausschließlich innerhalb derselben <code>Kalenderwoche</code> verglichen. Sommerbrüter (z.&nbsp;B. Mauersegler) und Wintergäste erzeugen dadurch keine falschen Korrelationen über leere Winter-/Sommermonate.
+                    </div>
+                    <div class="method-box">
+                        <strong>2. Zirkadiane Tageszeit (Tag vs. Nacht)</strong>
+                        Zusätzliche Schichtung nach <code>Tagesstunde (00–23 Uhr)</code> je Kalenderwoche. Tagaktive (z.&nbsp;B. Amsel) und nachtaktive Arten (z.&nbsp;B. Waldkauz) haben Erwartungswert <em>E ≈ 0</em> und werden sauber als <em>„Zeitlich getrennt“</em> statt als falsche Meidung erkannt.
+                    </div>
+                    <div class="method-box">
+                        <strong>3. Dauerrufer- &amp; Ausfallzeitenschutz</strong>
+                        Präsenz/Absenz pro Zeitfenster verhindert Verzerrungen durch Dauerrufer am Mikrofon. Längere System-Abschaltzeiten (&gt; 10&nbsp;h ohne Aktivität) fließen nicht als künstliche Null-Fenster ein.
+                    </div>
+                    <div class="method-box">
+                        <strong>4. Rauschfilter &amp; FDR-Kontrolle</strong>
+                        Seltene Zufallsgäste unterhalb der Mindest-Zeitfenster werden vorab ausgeblendet. Über alle Artenpaare schützt die Benjamini–Hochberg-Korrektur (FDR <em>q</em> &lt; 0,05) vor Zufallstreffern.
+                    </div>
+                </div>
+            </details>
+        </div>
+
+        <!-- Filterleiste -->
+        <div class="controls-bar">
+            <div class="ctrl-group">
+                <label for="f-year">Jahr:</label>
+                <select id="f-year" class="co-select">
+                    <option value="all" selected>Alle Jahre (Volle DB)</option>
+                    {% for y in available_years %}
+                    <option value="{{ y }}">{{ y }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="ctrl-group">
+                <label for="f-period">Saison / Monat:</label>
+                <select id="f-period" class="co-select">
+                    <option value="all" selected>Gesamtzeitraum (Woche×Stunde stratifiziert)</option>
+                    <optgroup label="Jahreszeiten">
+                        <option value="spring">🌸 Frühling (Mär–Mai)</option>
+                        <option value="summer">☀️ Sommer (Jun–Aug)</option>
+                        <option value="autumn">🍂 Herbst (Sep–Nov)</option>
+                        <option value="winter">❄️ Winter (Dez–Feb)</option>
+                    </optgroup>
+                    <optgroup label="Einzelmonate">
+                        <option value="m01">Januar</option>
+                        <option value="m02">Februar</option>
+                        <option value="m03">März</option>
+                        <option value="m04">April</option>
+                        <option value="m05">Mai</option>
+                        <option value="m06">Juni</option>
+                        <option value="m07">Juli</option>
+                        <option value="m08">August</option>
+                        <option value="m09">September</option>
+                        <option value="m10">Oktober</option>
+                        <option value="m11">November</option>
+                        <option value="m12">Dezember</option>
+                    </optgroup>
+                </select>
+            </div>
+
+            <div class="ctrl-group">
+                <label for="f-bin">Begegnungs-Fenster:</label>
+                <select id="f-bin" class="co-select">
+                    <option value="3">3 Minuten (sehr eng)</option>
+                    <option value="5">5 Minuten</option>
+                    <option value="10" selected>10 Minuten (Standard)</option>
+                    <option value="15">15 Minuten</option>
+                    <option value="30">30 Minuten (weit)</option>
+                </select>
+            </div>
+
+            <div class="ctrl-group">
+                <label for="f-minbins">Min. Zeitfenster je Art:</label>
+                <select id="f-minbins" class="co-select">
+                    <option value="5">5 (inkl. seltenerer Arten)</option>
+                    <option value="10">10</option>
+                    <option value="15">15</option>
+                    <option value="25" selected>25 (Standard – rauschfrei)</option>
+                    <option value="50">50 (nur häufige Arten)</option>
+                    <option value="100">100 (Kernbestand)</option>
+                </select>
+            </div>
+
+            <button class="co-btn" onclick="fetchCoOccurrenceData()">🔄 Berechnen</button>
+        </div>
+
+        <div id="loading-box" style="display:none; padding: 28px; color: #81d4fa; font-size: 1.15em;">
+            ⏳ Analysiere Datenbank und berechne stratifiziertes Cochran–Mantel–Haenszel-Modell...
+        </div>
+
+        <div id="error-box" style="display:none; background:#263238; border:1px solid #ff9800; color:#ffcc80; padding:20px; border-radius:10px; margin:20px 0; font-weight:bold;"></div>
+
+        <div id="main-content" style="display:none;">
+            <!-- Fokus-Banner bei Übergabe von species.html -->
+            <div id="focus-banner" class="focus-banner">
+                <span id="focus-banner-text"></span>
+                <button class="co-btn" style="background:#5c6bc0; padding:6px 12px; font-size:0.9em;" onclick="switchTab('focus')">🔍 Direkt zum Arten-Fokus &raquo;</button>
+            </div>
+
+            <!-- KPIs -->
+            <div class="kpi-grid">
+                <div class="kpi-card">
+                    <div class="kpi-val" id="kpi-detections">0</div>
+                    <div class="kpi-lbl">Ausgewertete Rufe</div>
+                    <div class="kpi-sub" id="kpi-strata">0 aktive Wochen×Stunden-Strata</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-val" id="kpi-species" style="color:#81d4fa;">0</div>
+                    <div class="kpi-lbl">Analysierte Vogelarten</div>
+                    <div class="kpi-sub" id="kpi-filtered">0 seltene Arten gefiltert</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-val" id="kpi-pos" style="color:#66bb6a;">0</div>
+                    <div class="kpi-lbl">🟢 Gemeinsam auftretend</div>
+                    <div class="kpi-sub">Signifikant positiv (FDR &lt; 5%)</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-val" id="kpi-neg" style="color:#ef5350;">0</div>
+                    <div class="kpi-lbl">🔴 Getrennt / Meidung</div>
+                    <div class="kpi-sub" id="kpi-neg-sub">Trotz gleicher Aktivitätszeit</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-val" id="kpi-rand" style="color:#cfd8dc;">0</div>
+                    <div class="kpi-lbl">⚪ Zufällige Begegnungen</div>
+                    <div class="kpi-sub">Beobachtet ≈ Erwartet</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-val" id="kpi-sep" style="color:#4fc3f7;">0</div>
+                    <div class="kpi-lbl">🔵 Zeitlich / Saisonal getrennt</div>
+                    <div class="kpi-sub">Andere Tages- oder Jahreszeit</div>
+                </div>
+            </div>
+
+            <!-- Ansichts-Tabs -->
+            <div class="tab-bar">
+                <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">📊 Übersicht &amp; Signifikanz-Plot</button>
+                <button class="tab-btn" data-tab="network" onclick="switchTab('network')">🕸️ Beziehungs-Netzwerk</button>
+                <button class="tab-btn" data-tab="matrix" onclick="switchTab('matrix')">🟦 Assoziations-Matrix</button>
+                <button class="tab-btn" data-tab="focus" onclick="switchTab('focus')">🔍 Arten-Fokus</button>
+            </div>
+
+            <!-- TAB 1: ÜBERSICHT & VOLCANO-PLOT -->
+            <div id="tab-overview" class="tab-panel active">
+                <div class="tri-grid">
+                    <!-- Positiv -->
+                    <div class="panel-card">
+                        <h3 style="color:#66bb6a;">🟢 Viel miteinander zu tun (Gemeinsames Auftreten)</h3>
+                        <p class="panel-desc">
+                            Artenpaare, die zur selben Wochen- &amp; Tageszeit signifikant häufiger im selben Zeitfenster auftreten als bei unabhängiger Aktivität erwartet (FDR <em>q</em> &lt; 0,05). Klick öffnet den Arten-Fokus.
+                        </p>
+                        <div id="list-positive" class="pair-scroll"></div>
+                    </div>
+
+                    <!-- Negativ / Meidung -->
+                    <div class="panel-card">
+                        <h3 style="color:#ef5350;">🔴 Wenig miteinander zu tun (Meidung bei Überlappung)</h3>
+                        <p class="panel-desc">
+                            Artenpaare, die zwar zur <strong>gleichen Jahres- und Tageszeit</strong> aktiv sind (<em>E</em> ≥ 2), sich im selben Zeitfenster aber signifikant seltener begegnen als erwartet (z.&nbsp;B. Verstummen oder Mikrohabitat-Trennung).
+                        </p>
+                        <div id="list-negative" class="pair-scroll"></div>
+                    </div>
+
+                    <!-- Zufall -->
+                    <div class="panel-card">
+                        <h3 style="color:#cfd8dc;">⚪ Häufige reine Zufallsbegegnungen</h3>
+                        <p class="panel-desc">
+                            Artenpaare, die zwar absolut gesehen sehr oft gleichzeitig gehört werden, deren Trefferzahl (<em>O</em>) aber nahezu exakt dem Zufallserwartungswert (<em>E</em>) ihrer Grundhäufigkeit entspricht.
+                        </p>
+                        <div id="list-random" class="pair-scroll"></div>
+                    </div>
+                </div>
+
+                <!-- Volcano / Signifikanz-Scatterplot -->
+                <div class="viz-box">
+                    <div class="viz-toolbar">
+                        <div style="text-align:left;">
+                            <strong style="color:#81d4fa; font-size:1.05em;">🎯 Signifikanz-Trichter (Volcano-Plot aller Artenpaare)</strong>
+                            <div style="color:#90a4ae; font-size:0.84em;">
+                                X-Achse: Effektstärke log₂(O/E) (links = seltener zusammen, rechts = häufiger zusammen) &bull; Y-Achse: Statistische Sicherheit |Z|-Score. Klick auf einen Punkt öffnet die Art.
+                            </div>
+                        </div>
+                        <div class="ctrl-group">
+                            <label for="volcano-filter">Anzeige:</label>
+                            <select id="volcano-filter" class="co-select" onchange="drawVolcanoPlot()">
+                                <option value="overlapping" selected>Alle zeitlich überlappenden Paare (E ≥ 1)</option>
+                                <option value="all">Alle Paare inkl. zeitlich getrennter (E &lt; 1)</option>
+                                <option value="significant">Nur signifikante &amp; Tendenzen (|Z| ≥ 1.96)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="canvas-stage" id="volcano-stage" style="height: 430px;">
+                        <canvas id="volcano-canvas"></canvas>
+                    </div>
+                    <div class="legend-row">
+                        <span><i class="legend-dot" style="background:#4caf50;"></i>Gemeinsames Auftreten (FDR &lt; 5%)</span>
+                        <span><i class="legend-dot" style="background:#f44336;"></i>Signifikante Meidung (FDR &lt; 5%)</span>
+                        <span><i class="legend-dot" style="background:#ff9800;"></i>Auffällige Tendenz (p &lt; 5%, unkorrigiert)</span>
+                        <span><i class="legend-dot" style="background:#78909c;"></i>Reiner Zufall (O ≈ E)</span>
+                        <span><i class="legend-dot" style="background:#29b6f6;"></i>Zeitlich / Saisonal getrennt (E &lt; 1)</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 2: BEZIEHUNGS-NETZWERK -->
+            <div id="tab-network" class="tab-panel">
+                <div class="viz-box">
+                    <div class="viz-toolbar">
+                        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+                            <div class="ctrl-group">
+                                <label for="net-mode">Verbindungen:</label>
+                                <select id="net-mode" class="co-select" onchange="rebuildNetwork()">
+                                    <option value="sig_and_neg" selected>Signifikante (FDR &lt; 5%) + Meidungs-Tendenzen</option>
+                                    <option value="fdr_only">Nur streng signifikante (FDR &lt; 5%)</option>
+                                    <option value="top60">Top 60 stärkste Beziehungen</option>
+                                </select>
+                            </div>
+                            <div class="ctrl-group">
+                                <label for="net-minz">Min. |Z|-Stärke: <span id="net-minz-lbl" style="color:#81d4fa;">2.0</span></label>
+                                <input type="range" id="net-minz" min="1.96" max="10" step="0.2" value="2.0" style="width:120px;" oninput="document.getElementById('net-minz-lbl').innerText=parseFloat(this.value).toFixed(1); rebuildNetwork();">
+                            </div>
+                            <div class="ctrl-group">
+                                <label for="net-search">Art hervorheben:</label>
+                                <select id="net-search" class="co-select" onchange="selectNetworkSpecies(this.value)">
+                                    <option value="">-- Alle anzeigen --</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display:flex; gap:8px;">
+                            <button class="co-btn co-btn-secondary" onclick="resetNetworkView()">🎯 Zentrieren &amp; Neu ordnen</button>
+                        </div>
+                    </div>
+
+                    <div class="net-layout">
+                        <div>
+                            <div class="canvas-stage" id="network-stage" style="height: 580px; cursor: grab;">
+                                <canvas id="network-canvas"></canvas>
+                            </div>
+                            <div class="legend-row">
+                                <span><span style="display:inline-block;width:22px;height:3px;background:#4caf50;vertical-align:middle;margin-right:5px;"></span>Gemeinsames Auftreten (durchgezogen)</span>
+                                <span><span style="display:inline-block;width:22px;border-top:3px dashed #ef5350;vertical-align:middle;margin-right:5px;"></span>Meidung / Trennung (gestrichelt)</span>
+                                <span style="color:#78909c;">💡 Ziehen = Knoten bewegen &bull; Mausrad = Zoom &bull; Klick = Details rechts &bull; Doppelklick = Arten-Fokus</span>
+                            </div>
+                        </div>
+                        <div class="net-sidebar" id="net-sidebar">
+                            <h4 style="margin-top:0; color:#81d4fa;">🧭 Netzwerk-Inspektor</h4>
+                            <p style="color:#90a4ae; font-size:0.9em;">
+                                Klicken Sie im Netzwerk auf eine Vogelart (oder wählen Sie oben eine Art aus), um alle signifikanten Partner- und Meidungsbeziehungen dieser Art im Detail zu inspizieren.
+                            </p>
+                            <div id="net-stats-summary" style="margin-top:14px; font-size:0.88em; color:#cfd8dc;"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 3: ASSOZIATIONS-MATRIX -->
+            <div id="tab-matrix" class="tab-panel">
+                <div class="viz-box">
+                    <div class="viz-toolbar">
+                        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+                            <div class="ctrl-group">
+                                <label for="mat-sort">Sortierung:</label>
+                                <select id="mat-sort" class="co-select" onchange="drawMatrix()">
+                                    <option value="cluster" selected>🧬 Ähnlichkeits-Cluster (Ökologische Gruppen)</option>
+                                    <option value="bins">📈 Häufigkeit (Belegte Zeitfenster)</option>
+                                    <option value="alpha">🔤 Alphabetisch (A–Z)</option>
+                                </select>
+                            </div>
+                            <div class="ctrl-group">
+                                <label for="mat-metric">Farbskala:</label>
+                                <select id="mat-metric" class="co-select" onchange="drawMatrix()">
+                                    <option value="z" selected>Statistischer Z-Score (Abweichung vom Zufall)</option>
+                                    <option value="lift">Log2-Lift (Verhältnis Beobachtet / Erwartet)</option>
+                                    <option value="cat">4-Stufen-Klassifikation (Kategorien)</option>
+                                </select>
+                            </div>
+                            <div class="ctrl-group">
+                                <label for="mat-limit">Umfang:</label>
+                                <select id="mat-limit" class="co-select" onchange="drawMatrix()">
+                                    <option value="35">Top 35 häufigste Arten (kompakt)</option>
+                                    <option value="50" selected>Top 50 Arten</option>
+                                    <option value="999">Alle gefilterten Arten</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="font-size:0.84em; color:#90a4ae;">
+                            Klick auf eine Matrix-Zelle öffnet die Detailanalyse der beiden Arten.
+                        </div>
+                    </div>
+
+                    <div style="overflow:auto; max-height: 760px; background:#172026; border:1px solid #32444f; border-radius:8px; padding:8px;">
+                        <canvas id="matrix-canvas" style="margin: 0 auto;"></canvas>
+                    </div>
+
+                    <div class="legend-row">
+                        <span><i class="legend-dot" style="background:#d32f2f;"></i>Seltener als erwartet / Meidung (O &lt; E)</span>
+                        <span><i class="legend-dot" style="background:#37474f; border:1px solid #607d8b;"></i>Zufall (O ≈ E)</span>
+                        <span><i class="legend-dot" style="background:#2e7d32;"></i>Häufiger als erwartet / Gemeinschaft (O &gt; E)</span>
+                        <span><i class="legend-dot" style="background:#162938; border:1px solid #29b6f6;"></i>Zeitlich / Saisonal getrennt (E &lt; 1)</span>
+                    </div>
+
+                    <div id="matrix-pair-detail" style="display:none; margin-top:14px; background:#1c272e; border:1px solid #455a64; border-radius:8px; padding:14px; text-align:left;"></div>
+                </div>
+            </div>
+
+            <!-- TAB 4: ARTEN-FOKUS -->
+            <div id="tab-focus" class="tab-panel">
+                <div class="viz-box">
+                    <div class="viz-toolbar">
+                        <div class="ctrl-group" style="flex-wrap:wrap;">
+                            <label for="focus-select" style="font-size:1.02em; color:#fff;">🦉 Fokus-Vogelart auswählen:</label>
+                            <select id="focus-select" class="co-select" style="min-width:240px; font-size:1.02em;" onchange="renderFocusSpecies()">
+                            </select>
+                        </div>
+                        <div>
+                            <a id="focus-species-link" href="/species" class="button-link" style="background:#2196f3; padding:8px 14px; font-size:0.9em;">📊 Zur 24h-Spezies-Statistik &raquo;</a>
+                        </div>
+                    </div>
+
+                    <div id="focus-profile-header" class="species-profile-header"></div>
+
+                    <div style="margin-bottom:14px;">
+                        <div style="text-align:left; margin-bottom:6px; color:#81d4fa; font-weight:bold; font-size:0.95em;">
+                            Stärkste Abweichungen vom Zufall (Divergierendes Z-Score-Profil der Top-Beziehungen)
+                        </div>
+                        <div class="canvas-stage" id="focus-bar-stage" style="height: 290px;">
+                            <canvas id="focus-bar-canvas"></canvas>
+                        </div>
+                    </div>
+
+                    <div class="quad-grid">
+                        <div class="panel-card">
+                            <h3 style="color:#66bb6a;">🟢 Gemeinsam auftretend</h3>
+                            <p class="panel-desc">Signifikant überzufällige Begleiter zur gleichen Wochen- &amp; Tageszeit (FDR q &lt; 5%).</p>
+                            <div id="focus-list-pos" class="pair-scroll"></div>
+                        </div>
+
+                        <div class="panel-card">
+                            <h3 style="color:#ef5350;">🔴 Meidung / Getrennt</h3>
+                            <p class="panel-desc">Trotz überlappender Aktivitätszeit (E ≥ 2) signifikant oder auffällig seltener zusammen.</p>
+                            <div id="focus-list-neg" class="pair-scroll"></div>
+                        </div>
+
+                        <div class="panel-card">
+                            <h3 style="color:#cfd8dc;">⚪ Reine Zufallsbegegnungen</h3>
+                            <p class="panel-desc">Zeitliche Überlappung vorhanden, aber Begegnungsrate entspricht dem statistischen Zufall (O ≈ E).</p>
+                            <div id="focus-list-rand" class="pair-scroll"></div>
+                        </div>
+
+                        <div class="panel-card">
+                            <h3 style="color:#4fc3f7;">🔵 Andere Tages-/Jahreszeit</h3>
+                            <p class="panel-desc">Keine zeitliche/saisonale Nischenüberlappung (E &lt; 1) – kein aktiver Konflikt, sondern getrennte Aktivitätsphasen.</p>
+                            <div id="focus-list-sep" class="pair-scroll"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="footer">
+            {{ version }} | {{ year }}
+        </div>
+    </div>
+
+    <div id="co-tooltip"></div>
+
+    <script>
+        const INITIAL_FOCUS_SPECIES = {{ focus_species | tojson }};
+        let coData = null;
+        let pairLookup = {};
+        let iconImages = {};
+        let currentTab = 'overview';
+
+        // Volcano interactive points
+        let volcanoPoints = [];
+
+        // Network state
+        let netNodes = [];
+        let netLinks = [];
+        let netAnimId = null;
+        let netSelectedId = null;
+        let netHoverId = null;
+        let netDragNode = null;
+        let netPan = { x: 0, y: 0, zoom: 1.0, panning: false, startX: 0, startY: 0, moved: false };
+
+        // Matrix state
+        let matOrder = [];
+        let matLayout = null;
+        let matHoverCell = null;
+
+        const tooltipEl = document.getElementById('co-tooltip');
+
+        function escapeHtml(str) {
+            if (str === null || str === undefined) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function showTooltip(html, clientX, clientY) {
+            tooltipEl.innerHTML = html;
+            tooltipEl.style.display = 'block';
+            const pad = 14;
+            const rect = tooltipEl.getBoundingClientRect();
+            let left = clientX + pad;
+            let top = clientY + pad;
+            if (left + rect.width > window.innerWidth - 10) {
+                left = Math.max(10, clientX - rect.width - pad);
+            }
+            if (top + rect.height > window.innerHeight - 10) {
+                top = Math.max(10, clientY - rect.height - pad);
+            }
+            tooltipEl.style.left = left + 'px';
+            tooltipEl.style.top = top + 'px';
+        }
+
+        function hideTooltip() {
+            tooltipEl.style.display = 'none';
+        }
+
+        function iconHtml(spObj, sizePx) {
+            const sz = sizePx || 24;
+            if (spObj && spObj.icon) {
+                return `<img src="${escapeHtml(spObj.icon)}" alt="" class="mini-icon" style="width:${sz}px;height:${sz}px;">`;
+            }
+            const ini = spObj && spObj.name ? escapeHtml(spObj.name.substring(0, 2).toUpperCase()) : '🐦';
+            return `<span class="mini-placeholder" style="width:${sz}px;height:${sz}px;">${ini}</span>`;
+        }
+
+        function preloadIcons(speciesList) {
+            speciesList.forEach(sp => {
+                if (sp.icon && !iconImages[sp.id]) {
+                    const img = new Image();
+                    img.onload = () => {
+                        if (currentTab === 'network') drawNetworkFrame();
+                    };
+                    img.src = sp.icon;
+                    iconImages[sp.id] = img;
+                }
+            });
+        }
+
+        function getPairKey(i, j) {
+            return i < j ? `${i}_${j}` : `${j}_${i}`;
+        }
+
+        function formatQ(q) {
+            if (q < 0.0001) return q.toExponential(1);
+            if (q < 0.01) return q.toFixed(4);
+            return q.toFixed(3);
+        }
+
+        function categoryLabel(pair) {
+            if (pair.cat === 'positive') return '<span class="badge badge-pos">🟢 Gemeinsam (FDR &lt; 5%)</span>';
+            if (pair.cat === 'negative') return '<span class="badge badge-neg">🔴 Meidung (FDR &lt; 5%)</span>';
+            if (pair.cat === 'separated') return '<span class="badge badge-sep">🔵 Zeitlich/Saisonal getrennt</span>';
+            if (pair.z <= -1.96 && pair.exp >= 2.0) return '<span class="badge badge-tend">🟠 Meidungs-Tendenz (p &lt; 5%)</span>';
+            if (pair.z >= 1.96) return '<span class="badge badge-tend">🟡 Positive Tendenz (p &lt; 5%)</span>';
+            return '<span class="badge badge-rand">⚪ Zufällige Begegnung</span>';
+        }
+
+        function pairTooltipHtml(pair) {
+            const s1 = coData.species[pair.s1];
+            const s2 = coData.species[pair.s2];
+            const ratioTxt = pair.exp >= 0.1 ? `${pair.lift.toFixed(2)}×` : 'n/a (E ≈ 0)';
+            return `
+                <div style="font-weight:bold; font-size:1.02em; color:#fff; margin-bottom:4px;">
+                    ${escapeHtml(s1.name)} &harr; ${escapeHtml(s2.name)}
+                </div>
+                <div style="margin-bottom:6px;">${categoryLabel(pair)}</div>
+                <div>Beobachtet gemeinsam (<em>O</em>): <strong>${pair.obs}</strong> Zeitfenster</div>
+                <div>Zufallserwartung (<em>E</em>): <strong>${pair.exp.toFixed(1)}</strong> Zeitfenster</div>
+                <div>Faktor (<em>O/E</em>): <strong>${ratioTxt}</strong> &bull; <em>Z</em>: <strong>${pair.z >= 0 ? '+' : ''}${pair.z.toFixed(2)}</strong></div>
+                <div>FDR <em>q</em>-Wert: <strong>${formatQ(pair.q)}</strong> &bull; Überlappende Strata: <strong>${pair.ov_strata}</strong></div>
+                <div style="margin-top:5px; padding-top:4px; border-top:1px solid #37474f; font-size:0.84em; color:#90a4ae;">
+                    ${escapeHtml(s1.name)}: ${escapeHtml(s1.diel)} (Peak ${s1.peak_hour})<br>
+                    ${escapeHtml(s2.name)}: ${escapeHtml(s2.diel)} (Peak ${s2.peak_hour})
+                </div>
+            `;
+        }
+
+        function switchTab(tabName) {
+            currentTab = tabName;
+            document.querySelectorAll('.tab-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.tab === tabName);
+            });
+            document.querySelectorAll('.tab-panel').forEach(p => {
+                p.classList.toggle('active', p.id === 'tab-' + tabName);
+            });
+            hideTooltip();
+
+            if (!coData || coData.insufficient_data) return;
+
+            if (tabName === 'overview') {
+                drawVolcanoPlot();
+            } else if (tabName === 'network') {
+                if (netNodes.length === 0) rebuildNetwork();
+                else startNetworkSim(40);
+            } else if (tabName === 'matrix') {
+                drawMatrix();
+            } else if (tabName === 'focus') {
+                renderFocusSpecies();
+            }
+        }
+
+        function openSpeciesFocus(speciesId) {
+            const sel = document.getElementById('focus-select');
+            sel.value = String(speciesId);
+            switchTab('focus');
+            window.scrollTo({ top: 180, behavior: 'smooth' });
+        }
+
+        function fetchCoOccurrenceData() {
+            const year = document.getElementById('f-year').value;
+            const period = document.getElementById('f-period').value;
+            const binMin = document.getElementById('f-bin').value;
+            const minBins = document.getElementById('f-minbins').value;
+
+            document.getElementById('loading-box').style.display = 'block';
+            document.getElementById('error-box').style.display = 'none';
+            document.getElementById('main-content').style.display = 'none';
+            hideTooltip();
+
+            const url = `/api/co_occurrence_data?year=${encodeURIComponent(year)}&period=${encodeURIComponent(period)}&bin_minutes=${encodeURIComponent(binMin)}&min_bins=${encodeURIComponent(minBins)}`;
+            fetch(url)
+                .then(r => r.json())
+                .then(data => {
+                    document.getElementById('loading-box').style.display = 'none';
+                    coData = data;
+
+                    if (data.insufficient_data) {
+                        const errBox = document.getElementById('error-box');
+                        errBox.innerText = data.message || 'Zu wenig Daten für diese Filterkombination.';
+                        errBox.style.display = 'block';
+                        return;
+                    }
+
+                    iconImages = {};
+                    preloadIcons(data.species);
+
+                    pairLookup = {};
+                    data.pairs.forEach(p => {
+                        pairLookup[getPairKey(p.s1, p.s2)] = p;
+                    });
+
+                    populateKPIs(data.summary);
+                    populateDropdowns(data.species);
+                    renderOverviewLists();
+
+                    document.getElementById('main-content').style.display = 'block';
+                    netNodes = [];
+                    matHoverCell = null;
+                    document.getElementById('matrix-pair-detail').style.display = 'none';
+
+                    switchTab(currentTab);
+                })
+                .catch(err => {
+                    document.getElementById('loading-box').style.display = 'none';
+                    const errBox = document.getElementById('error-box');
+                    errBox.innerText = 'Fehler beim Laden der Co-Occurrence-Analyse: ' + err;
+                    errBox.style.display = 'block';
+                });
+        }
+
+        function populateKPIs(sum) {
+            document.getElementById('kpi-detections').innerText = sum.total_detections.toLocaleString('de-DE');
+            document.getElementById('kpi-strata').innerText = `${sum.strata_count.toLocaleString('de-DE')} aktive Wochen×Stunden-Strata`;
+            document.getElementById('kpi-species').innerText = sum.eligible_species;
+            document.getElementById('kpi-filtered').innerText = `${sum.filtered_rare_species} seltene Arten (< ${sum.min_bins} Fenster) gefiltert`;
+            document.getElementById('kpi-pos').innerText = sum.categories.positive.toLocaleString('de-DE');
+
+            const tendNegCount = coData.pairs.filter(p => p.cat === 'random' && p.z <= -1.96 && p.exp >= 2.0).length;
+            document.getElementById('kpi-neg').innerText = sum.categories.negative.toLocaleString('de-DE');
+            document.getElementById('kpi-neg-sub').innerText = tendNegCount > 0
+                ? `FDR < 5% (+ ${tendNegCount} Tendenzen p < 5%)`
+                : 'Trotz gleicher Aktivitätszeit (FDR < 5%)';
+
+            document.getElementById('kpi-rand').innerText = sum.categories.random.toLocaleString('de-DE');
+            document.getElementById('kpi-sep').innerText = sum.categories.separated.toLocaleString('de-DE');
+        }
+
+        function populateDropdowns(speciesList) {
+            const focusSel = document.getElementById('focus-select');
+            const netSel = document.getElementById('net-search');
+            const prevFocusVal = focusSel.value ? focusSel.options[focusSel.selectedIndex]?.dataset?.name : null;
+
+            const sortedByBins = [...speciesList].sort((a, b) => b.bins - a.bins);
+            focusSel.innerHTML = sortedByBins.map(sp =>
+                `<option value="${sp.id}" data-name="${escapeHtml(sp.name)}">${escapeHtml(sp.name)} (${sp.bins} Fenster | +${sp.pos_count} / -${sp.neg_count})</option>`
+            ).join('');
+
+            const sortedAlpha = [...speciesList].sort((a, b) => a.name.localeCompare(b.name, 'de'));
+            netSel.innerHTML = `<option value="">-- Alle anzeigen --</option>` + sortedAlpha.map(sp =>
+                `<option value="${sp.id}">${escapeHtml(sp.name)}</option>`
+            ).join('');
+
+            const banner = document.getElementById('focus-banner');
+            const targetName = prevFocusVal || INITIAL_FOCUS_SPECIES;
+            if (targetName) {
+                const found = speciesList.find(s => s.name === targetName);
+                if (found) {
+                    focusSel.value = String(found.id);
+                    if (INITIAL_FOCUS_SPECIES && found.name === INITIAL_FOCUS_SPECIES) {
+                        document.getElementById('focus-banner-text').innerHTML =
+                            `${iconHtml(found, 24)} Vorausgewählte Art aus Spezies-Statistik: <strong>${escapeHtml(found.name)}</strong> (${found.pos_count} gemeinsame Partner, ${found.neg_count} signifikante Meidungen)`;
+                        banner.style.display = 'flex';
+                    }
+                    return;
+                }
+            }
+            banner.style.display = 'none';
+        }
+
+        function buildPairRowHtml(pair, badgeType) {
+            const s1 = coData.species[pair.s1];
+            const s2 = coData.species[pair.s2];
+            let badgeHtml = '';
+            if (badgeType === 'pos') {
+                badgeHtml = `<span class="badge badge-pos">${pair.lift.toFixed(1)}× häufiger</span><div class="pair-meta" style="margin-top:2px;">Z = +${pair.z.toFixed(1)}</div>`;
+            } else if (badgeType === 'neg') {
+                const factorTxt = pair.obs === 0 ? '0 Treffer' : `${pair.lift.toFixed(2)}×`;
+                badgeHtml = `<span class="badge badge-neg">${factorTxt}</span><div class="pair-meta" style="margin-top:2px;">Z = ${pair.z.toFixed(1)}</div>`;
+            } else if (badgeType === 'tend_neg') {
+                const factorTxt = pair.obs === 0 ? '0 Treffer' : `${pair.lift.toFixed(2)}×`;
+                badgeHtml = `<span class="badge badge-tend">Tendenz ${factorTxt}</span><div class="pair-meta" style="margin-top:2px;">Z = ${pair.z.toFixed(1)}</div>`;
+            } else {
+                badgeHtml = `<span class="badge badge-rand">${pair.lift.toFixed(2)}× (Zufall)</span><div class="pair-meta" style="margin-top:2px;">Z = ${pair.z >= 0 ? '+' : ''}${pair.z.toFixed(2)}</div>`;
+            }
+
+            return `
+                <div class="pair-row" onclick="openSpeciesFocus(${s1.id})"
+                     onmouseenter="showTooltip(pairTooltipHtml(pairLookup['${getPairKey(pair.s1, pair.s2)}']), event.clientX, event.clientY)"
+                     onmousemove="showTooltip(pairTooltipHtml(pairLookup['${getPairKey(pair.s1, pair.s2)}']), event.clientX, event.clientY)"
+                     onmouseleave="hideTooltip()">
+                    <div>
+                        <div class="pair-birds">
+                            ${iconHtml(s1, 22)}
+                            <span class="pair-names">${escapeHtml(s1.name)}</span>
+                            <span style="color:#78909c;">&amp;</span>
+                            ${iconHtml(s2, 22)}
+                            <span class="pair-names">${escapeHtml(s2.name)}</span>
+                        </div>
+                        <div class="pair-meta" style="margin-top:3px;">
+                            Beobachtet: <strong style="color:#cfd8dc;">${pair.obs}</strong> &bull; Erwartet: <strong>${pair.exp.toFixed(1)}</strong> Fenster
+                        </div>
+                    </div>
+                    <div class="pair-badges">${badgeHtml}</div>
+                </div>
+            `;
+        }
+
+        function renderOverviewLists() {
+            const posList = coData.pairs.filter(p => p.cat === 'positive').sort((a, b) => b.z - a.z);
+            const negStrict = coData.pairs.filter(p => p.cat === 'negative').sort((a, b) => a.z - b.z);
+            const negTend = coData.pairs.filter(p => p.cat === 'random' && p.z <= -1.96 && p.exp >= 2.5).sort((a, b) => a.z - b.z);
+            const randCommon = coData.pairs.filter(p => p.cat === 'random' && Math.abs(p.z) < 1.15 && p.exp >= 5.0).sort((a, b) => b.obs - a.obs);
+
+            const elPos = document.getElementById('list-positive');
+            elPos.innerHTML = posList.length
+                ? posList.slice(0, 35).map(p => buildPairRowHtml(p, 'pos')).join('')
+                : '<div style="color:#78909c; font-style:italic; padding:12px;">Keine streng signifikanten positiven Paare im gewählten Zeitraum.</div>';
+
+            const elNeg = document.getElementById('list-negative');
+            let negHtml = '';
+            if (negStrict.length > 0) {
+                negHtml += negStrict.slice(0, 25).map(p => buildPairRowHtml(p, 'neg')).join('');
+            } else {
+                negHtml += '<div style="color:#90a4ae; font-size:0.86em; padding:6px 2px;">Keine streng FDR-korrigierten Meidungen (q &lt; 0,05) – Vögel am Standort tolerieren sich zur gleichen Aktivitätszeit weitgehend.</div>';
+            }
+            if (negTend.length > 0) {
+                negHtml += `<div class="section-divider">🟠 Auffällige Meidungs-Tendenzen (p &lt; 5%, unkorrigiert)</div>`;
+                negHtml += negTend.slice(0, 15).map(p => buildPairRowHtml(p, 'tend_neg')).join('');
+            }
+            elNeg.innerHTML = negHtml;
+
+            const elRand = document.getElementById('list-random');
+            elRand.innerHTML = randCommon.length
+                ? randCommon.slice(0, 35).map(p => buildPairRowHtml(p, 'rand')).join('')
+                : '<div style="color:#78909c; font-style:italic; padding:12px;">Keine häufigen Zufallspaare für diese Filtereinstellung.</div>';
+        }
+
+        // ======================== TAB 1: VOLCANO PLOT ========================
+        function drawVolcanoPlot() {
+            if (!coData || coData.insufficient_data) return;
+            const stage = document.getElementById('volcano-stage');
+            const canvas = document.getElementById('volcano-canvas');
+            const dpr = window.devicePixelRatio || 1;
+            const W = stage.clientWidth || 800;
+            const H = stage.clientHeight || 430;
+            canvas.width = W * dpr;
+            canvas.height = H * dpr;
+            canvas.style.width = W + 'px';
+            canvas.style.height = H + 'px';
+
+            const ctx = canvas.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, W, H);
+
+            const mode = document.getElementById('volcano-filter').value;
+            let pts = coData.pairs;
+            if (mode === 'overlapping') pts = pts.filter(p => p.exp >= 1.0 || p.obs >= 2);
+            else if (mode === 'significant') pts = pts.filter(p => Math.abs(p.z) >= 1.96);
+
+            const padL = 62, padR = 28, padT = 24, padB = 46;
+            const plotW = Math.max(100, W - padL - padR);
+            const plotH = Math.max(100, H - padT - padB);
+
+            let maxAbsX = 3.2;
+            let maxY = 8.0;
+            pts.forEach(p => {
+                if (Math.abs(p.log2_lift) > maxAbsX) maxAbsX = Math.min(5.5, Math.abs(p.log2_lift) + 0.3);
+                if (Math.abs(p.z) > maxY) maxY = Math.min(36, Math.abs(p.z) * 1.08);
+            });
+
+            const xToPx = x => padL + ((Math.max(-maxAbsX, Math.min(maxAbsX, x)) + maxAbsX) / (2 * maxAbsX)) * plotW;
+            const yToPx = y => padT + plotH - (Math.min(maxY, Math.max(0, y)) / maxY) * plotH;
+
+            // Grid & Axes
+            ctx.strokeStyle = '#26353f';
+            ctx.lineWidth = 1;
+            ctx.fillStyle = '#90a4ae';
+            ctx.font = '12px Segoe UI, sans-serif';
+            ctx.textAlign = 'center';
+
+            for (let gx = -Math.floor(maxAbsX); gx <= Math.floor(maxAbsX); gx++) {
+                const px = xToPx(gx);
+                ctx.beginPath();
+                ctx.moveTo(px, padT);
+                ctx.lineTo(px, padT + plotH);
+                ctx.stroke();
+                const mult = Math.pow(2, gx);
+                const lbl = gx === 0 ? '1× (Zufall)' : (gx > 0 ? `${mult.toFixed(0)}×` : `1/${Math.pow(2, -gx).toFixed(0)}×`);
+                ctx.fillText(lbl, px, padT + plotH + 18);
+            }
+
+            ctx.textAlign = 'right';
+            const yStep = maxY > 20 ? 5 : (maxY > 10 ? 2 : 1);
+            for (let gy = 0; gy <= maxY; gy += yStep) {
+                const py = yToPx(gy);
+                ctx.beginPath();
+                ctx.moveTo(padL, py);
+                ctx.lineTo(padL + plotW, py);
+                ctx.stroke();
+                ctx.fillText(gy.toFixed(0), padL - 8, py + 4);
+            }
+
+            // Center vertical line (x = 0)
+            ctx.strokeStyle = '#607d8b';
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(xToPx(0), padT);
+            ctx.lineTo(xToPx(0), padT + plotH);
+            ctx.stroke();
+
+            // p = 0.05 line (|Z| = 1.96)
+            const y196 = yToPx(1.96);
+            ctx.strokeStyle = 'rgba(255, 183, 77, 0.55)';
+            ctx.beginPath();
+            ctx.moveTo(padL, y196);
+            ctx.lineTo(padL + plotW, y196);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = '#ffb74d';
+            ctx.textAlign = 'left';
+            ctx.font = '11px Segoe UI, sans-serif';
+            ctx.fillText('|Z| = 1.96 (p = 0.05)', padL + 6, y196 - 5);
+
+            // Axis Titles
+            ctx.fillStyle = '#cfd8dc';
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 12px Segoe UI, sans-serif';
+            ctx.fillText('← Seltener zusammen (Meidung)      |      Faktor Beobachtet / Erwartet      |      Häufiger zusammen (Gemeinschaft) →', padL + plotW / 2, H - 8);
+
+            ctx.save();
+            ctx.translate(16, padT + plotH / 2);
+            ctx.rotate(-Math.PI / 2);
+            ctx.fillText('Statistische Sicherheit |Z|-Score', 0, 0);
+            ctx.restore();
+
+            // Draw points (random first, significant on top)
+            volcanoPoints = [];
+            const ordered = [...pts].sort((a, b) => Math.abs(a.z) - Math.abs(b.z));
+
+            ordered.forEach(p => {
+                const px = xToPx(p.log2_lift);
+                const py = yToPx(Math.abs(p.z));
+                const rad = Math.max(3.3, Math.min(8.5, 2.8 + Math.log10(p.exp + 1.2) * 2.1));
+
+                let col = 'rgba(120, 144, 156, 0.45)';
+                let stroke = null;
+                if (p.cat === 'positive') {
+                    col = 'rgba(76, 175, 80, 0.85)';
+                    stroke = '#a5d6a7';
+                } else if (p.cat === 'negative') {
+                    col = 'rgba(244, 67, 54, 0.9)';
+                    stroke = '#ffcdd2';
+                } else if (p.cat === 'separated') {
+                    col = 'rgba(41, 182, 246, 0.45)';
+                } else if (Math.abs(p.z) >= 1.96) {
+                    col = 'rgba(255, 152, 0, 0.8)';
+                    stroke = '#ffe0b2';
+                }
+
+                ctx.beginPath();
+                ctx.arc(px, py, rad, 0, Math.PI * 2);
+                ctx.fillStyle = col;
+                ctx.fill();
+                if (stroke) {
+                    ctx.strokeStyle = stroke;
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                }
+
+                volcanoPoints.push({ px, py, r: rad + 3, pair: p });
+            });
+
+            // Label top 8 extreme pairs directly in plot
+            const topLabels = ordered.filter(p => p.cat === 'positive' || p.cat === 'negative' || p.z <= -2.4).slice(-8);
+            ctx.font = '11px Segoe UI, sans-serif';
+            ctx.fillStyle = '#eceff1';
+            topLabels.forEach(p => {
+                const px = xToPx(p.log2_lift);
+                const py = yToPx(Math.abs(p.z));
+                const s1 = coData.species[p.s1].name;
+                const s2 = coData.species[p.s2].name;
+                const txt = `${s1} + ${s2}`;
+                ctx.textAlign = px > padL + plotW * 0.72 ? 'right' : 'left';
+                const offX = px > padL + plotW * 0.72 ? -8 : 8;
+                ctx.fillText(txt, px + offX, Math.max(padT + 12, py - 5));
+            });
+        }
+
+        (function setupVolcanoEvents() {
+            const canvas = document.getElementById('volcano-canvas');
+            canvas.addEventListener('mousemove', e => {
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                let best = null;
+                let bestDist = 144;
+                for (let i = volcanoPoints.length - 1; i >= 0; i--) {
+                    const pt = volcanoPoints[i];
+                    const d2 = (pt.px - mx) * (pt.px - mx) + (pt.py - my) * (pt.py - my);
+                    if (d2 <= Math.max(64, pt.r * pt.r) && d2 < bestDist) {
+                        best = pt;
+                        bestDist = d2;
+                    }
+                }
+                if (best) {
+                    canvas.style.cursor = 'pointer';
+                    showTooltip(pairTooltipHtml(best.pair), e.clientX, e.clientY);
+                } else {
+                    canvas.style.cursor = 'default';
+                    hideTooltip();
+                }
+            });
+            canvas.addEventListener('mouseleave', hideTooltip);
+            canvas.addEventListener('click', e => {
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                for (let i = volcanoPoints.length - 1; i >= 0; i--) {
+                    const pt = volcanoPoints[i];
+                    const d2 = (pt.px - mx) * (pt.px - mx) + (pt.py - my) * (pt.py - my);
+                    if (d2 <= Math.max(64, pt.r * pt.r)) {
+                        openSpeciesFocus(pt.pair.s1);
+                        break;
+                    }
+                }
+            });
+        })();
+
+        // ======================== TAB 2: FORCE NETWORK ========================
+        function rebuildNetwork() {
+            if (!coData || coData.insufficient_data) return;
+            const mode = document.getElementById('net-mode').value;
+            const minZ = parseFloat(document.getElementById('net-minz').value) || 2.0;
+
+            let filteredPairs = [];
+            if (mode === 'fdr_only') {
+                filteredPairs = coData.pairs.filter(p => (p.cat === 'positive' || p.cat === 'negative') && Math.abs(p.z) >= minZ);
+            } else if (mode === 'sig_and_neg') {
+                filteredPairs = coData.pairs.filter(p =>
+                    ((p.cat === 'positive' || p.cat === 'negative') && Math.abs(p.z) >= minZ) ||
+                    (p.cat === 'random' && p.z <= -Math.max(1.96, minZ) && p.exp >= 2.5)
+                );
+            } else {
+                filteredPairs = [...coData.pairs]
+                    .filter(p => p.exp >= 1.0 && Math.abs(p.z) >= minZ)
+                    .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))
+                    .slice(0, 60);
+            }
+
+            // Cap extreme edge density to top 140 strongest links for readability
+            if (filteredPairs.length > 140) {
+                filteredPairs = [...filteredPairs].sort((a, b) => Math.abs(b.z) - Math.abs(a.z)).slice(0, 140);
+            }
+
+            const connectedIds = new Set();
+            filteredPairs.forEach(p => {
+                connectedIds.add(p.s1);
+                connectedIds.add(p.s2);
+            });
+
+            const stage = document.getElementById('network-stage');
+            const W = stage.clientWidth || 800;
+            const H = stage.clientHeight || 580;
+
+            const oldPos = {};
+            netNodes.forEach(n => { oldPos[n.id] = { x: n.x, y: n.y }; });
+
+            const spSubset = coData.species.filter(sp => connectedIds.has(sp.id));
+            const countN = Math.max(1, spSubset.length);
+            netNodes = spSubset.map((sp, idx) => {
+                const angle = (2 * Math.PI * idx) / countN;
+                const radOrbit = Math.min(W, H) * 0.34;
+                const rNode = Math.max(13, Math.min(27, 9 + Math.log10(sp.bins + 1) * 5.2));
+                return {
+                    id: sp.id,
+                    sp: sp,
+                    r: rNode,
+                    x: oldPos[sp.id] ? oldPos[sp.id].x : W / 2 + Math.cos(angle) * radOrbit + (Math.random() - 0.5) * 20,
+                    y: oldPos[sp.id] ? oldPos[sp.id].y : H / 2 + Math.sin(angle) * radOrbit + (Math.random() - 0.5) * 20,
+                    vx: 0,
+                    vy: 0
+                };
+            });
+
+            const nodeMap = {};
+            netNodes.forEach(n => { nodeMap[n.id] = n; });
+
+            netLinks = filteredPairs.map(p => ({
+                source: nodeMap[p.s1],
+                target: nodeMap[p.s2],
+                pair: p,
+                isPos: p.z > 0
+            })).filter(l => l.source && l.target);
+
+            if (netSelectedId !== null && !nodeMap[netSelectedId]) {
+                netSelectedId = null;
+            }
+            updateNetworkSidebar();
+            startNetworkSim(180);
+        }
+
+        function resetNetworkView() {
+            netPan = { x: 0, y: 0, zoom: 1.0, panning: false, startX: 0, startY: 0, moved: false };
+            netNodes = [];
+            rebuildNetwork();
+        }
+
+        function selectNetworkSpecies(val) {
+            netSelectedId = val === '' ? null : parseInt(val, 10);
+            updateNetworkSidebar();
+            drawNetworkFrame();
+        }
+
+        function updateNetworkSidebar() {
+            const box = document.getElementById('net-stats-summary');
+            const posL = netLinks.filter(l => l.isPos).length;
+            const negL = netLinks.length - posL;
+
+            if (netSelectedId === null) {
+                box.innerHTML = `
+                    <div style="background:#263238; padding:10px; border-radius:6px; border:1px solid #37474f;">
+                        <div>Aktive Knoten im Graph: <strong>${netNodes.length}</strong> Arten</div>
+                        <div style="color:#81c784;">Grüne Gemeinschafts-Kanten: <strong>${posL}</strong></div>
+                        <div style="color:#ef9a9a;">Rote Meidungs-Kanten: <strong>${negL}</strong></div>
+                    </div>
+                `;
+                return;
+            }
+
+            const sp = coData.species[netSelectedId];
+            if (!sp) return;
+
+            const related = coData.pairs.filter(p => p.s1 === sp.id || p.s2 === sp.id);
+            const posP = related.filter(p => p.cat === 'positive').sort((a, b) => b.z - a.z);
+            const negP = related.filter(p => p.cat === 'negative' || (p.cat === 'random' && p.z <= -1.96 && p.exp >= 2.0)).sort((a, b) => a.z - b.z);
+
+            const partnerItem = (p, isPos) => {
+                const other = coData.species[p.s1 === sp.id ? p.s2 : p.s1];
+                const col = isPos ? '#81c784' : (p.cat === 'negative' ? '#ef9a9a' : '#ffcc80');
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.06); cursor:pointer;"
+                         onclick="selectNetworkSpecies('${other.id}'); document.getElementById('net-search').value='${other.id}';">
+                        <span style="display:flex; align-items:center; gap:6px;">${iconHtml(other, 20)} <strong>${escapeHtml(other.name)}</strong></span>
+                        <span style="color:${col}; font-weight:bold; font-size:0.85em;">${p.lift.toFixed(1)}× (Z=${p.z >= 0 ? '+' : ''}${p.z.toFixed(1)})</span>
+                    </div>
+                `;
+            };
+
+            box.innerHTML = `
+                <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid #37474f;">
+                    ${iconHtml(sp, 38)}
+                    <div>
+                        <div style="font-size:1.08em; font-weight:bold; color:#fff;">${escapeHtml(sp.name)}</div>
+                        <div style="font-size:0.8em; color:#90a4ae;">${sp.bins} Zeitfenster &bull; ${escapeHtml(sp.diel)}</div>
+                    </div>
+                </div>
+                <button class="co-btn" style="width:100%; background:#5c6bc0; margin-bottom:12px; padding:7px;" onclick="openSpeciesFocus(${sp.id})">🔍 Im Arten-Fokus öffnen &raquo;</button>
+                <div style="color:#81c784; font-weight:bold; margin-bottom:4px;">🟢 Gemeinsame Partner (${posP.length}):</div>
+                <div style="margin-bottom:12px;">${posP.length ? posP.slice(0, 12).map(p => partnerItem(p, true)).join('') : '<span style="color:#78909c;">Keine signifikanten</span>'}</div>
+                <div style="color:#ef9a9a; font-weight:bold; margin-bottom:4px;">🔴 Meidung / Getrennt (${negP.length}):</div>
+                <div>${negP.length ? negP.slice(0, 10).map(p => partnerItem(p, false)).join('') : '<span style="color:#78909c;">Keine auffälligen Meidungen</span>'}</div>
+            `;
+        }
+
+        function startNetworkSim(iterations) {
+            if (netAnimId) cancelAnimationFrame(netAnimId);
+            let stepsLeft = iterations || 120;
+
+            function tick() {
+                stepPhysics();
+                drawNetworkFrame();
+                stepsLeft--;
+                if (stepsLeft > 0 || netDragNode) {
+                    netAnimId = requestAnimationFrame(tick);
+                } else {
+                    netAnimId = null;
+                }
+            }
+            netAnimId = requestAnimationFrame(tick);
+        }
+
+        function stepPhysics() {
+            const stage = document.getElementById('network-stage');
+            const W = stage.clientWidth || 800;
+            const H = stage.clientHeight || 580;
+            const cx = W / 2, cy = H / 2;
+
+            // Repulsion
+            for (let i = 0; i < netNodes.length; i++) {
+                const a = netNodes[i];
+                for (let j = i + 1; j < netNodes.length; j++) {
+                    const b = netNodes[j];
+                    let dx = b.x - a.x;
+                    let dy = b.y - a.y;
+                    let d2 = dx * dx + dy * dy + 1.0;
+                    let d = Math.sqrt(d2);
+                    const minSep = a.r + b.r + 22;
+                    let force = 2200 / d2;
+                    if (d < minSep) force += (minSep - d) * 0.35;
+                    const fx = (dx / d) * force;
+                    const fy = (dy / d) * force;
+                    a.vx -= fx; a.vy -= fy;
+                    b.vx += fx; b.vy += fy;
+                }
+            }
+
+            // Link springs
+            netLinks.forEach(l => {
+                const a = l.source;
+                const b = l.target;
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const d = Math.sqrt(dx * dx + dy * dy) || 1;
+                const idealLen = l.isPos ? Math.max(85, 165 - Math.min(80, l.pair.z * 4)) : 220;
+                const k = l.isPos ? 0.025 : 0.008;
+                const f = (d - idealLen) * k;
+                const fx = (dx / d) * f;
+                const fy = (dy / d) * f;
+                a.vx += fx; a.vy += fy;
+                b.vx -= fx; b.vy -= fy;
+            });
+
+            // Center gravity & damping
+            netNodes.forEach(n => {
+                if (n === netDragNode) {
+                    n.vx = 0; n.vy = 0;
+                    return;
+                }
+                n.vx += (cx - n.x) * 0.006;
+                n.vy += (cy - n.y) * 0.006;
+                n.vx *= 0.80;
+                n.vy *= 0.80;
+                n.x += Math.max(-12, Math.min(12, n.vx));
+                n.y += Math.max(-12, Math.min(12, n.vy));
+            });
+        }
+
+        function drawNetworkFrame() {
+            const stage = document.getElementById('network-stage');
+            const canvas = document.getElementById('network-canvas');
+            const dpr = window.devicePixelRatio || 1;
+            const W = stage.clientWidth || 800;
+            const H = stage.clientHeight || 580;
+            if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
+                canvas.width = W * dpr;
+                canvas.height = H * dpr;
+                canvas.style.width = W + 'px';
+                canvas.style.height = H + 'px';
+            }
+
+            const ctx = canvas.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, W, H);
+
+            if (netNodes.length === 0) {
+                ctx.fillStyle = '#90a4ae';
+                ctx.font = '15px Segoe UI, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('Keine Verbindungen oberhalb der gewählten |Z|-Schwelle. Reduzieren Sie den Regler oben.', W / 2, H / 2);
+                return;
+            }
+
+            const activeFocus = netHoverId !== null ? netHoverId : netSelectedId;
+            const neighborSet = new Set();
+            if (activeFocus !== null) {
+                neighborSet.add(activeFocus);
+                netLinks.forEach(l => {
+                    if (l.source.id === activeFocus) neighborSet.add(l.target.id);
+                    if (l.target.id === activeFocus) neighborSet.add(l.source.id);
+                });
+            }
+
+            ctx.save();
+            ctx.translate(W / 2 + netPan.x, H / 2 + netPan.y);
+            ctx.scale(netPan.zoom, netPan.zoom);
+            ctx.translate(-W / 2, -H / 2);
+
+            // Links
+            netLinks.forEach(l => {
+                const highlighted = activeFocus === null || l.source.id === activeFocus || l.target.id === activeFocus;
+                const alpha = highlighted ? Math.min(0.9, 0.28 + Math.abs(l.pair.z) / 22) : 0.06;
+                const lw = Math.max(1.2, Math.min(5.5, 0.9 + Math.abs(l.pair.z) / 5.0));
+
+                ctx.beginPath();
+                if (!l.isPos) ctx.setLineDash([6, 5]);
+                else ctx.setLineDash([]);
+                ctx.strokeStyle = l.isPos
+                    ? `rgba(76, 175, 80, ${alpha})`
+                    : `rgba(244, 67, 54, ${HighlightedAlpha(highlighted)})`;
+                ctx.lineWidth = lw;
+                ctx.moveTo(l.source.x, l.source.y);
+                ctx.lineTo(l.target.x, l.target.y);
+                ctx.stroke();
+            });
+            ctx.setLineDash([]);
+
+            // Nodes
+            netNodes.forEach(n => {
+                const dimmed = activeFocus !== null && !neighborSet.has(n.id);
+                ctx.save();
+                ctx.globalAlpha = dimmed ? 0.22 : 1.0;
+
+                // Circle background
+                ctx.beginPath();
+                ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+
+                const img = iconImages[n.id];
+                if (img && img.complete && img.naturalWidth > 0) {
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.arc(n.x, n.y, n.r - 1.5, 0, Math.PI * 2);
+                    ctx.clip();
+                    ctx.drawImage(img, n.x - n.r + 1.5, n.y - n.r + 1.5, (n.r - 1.5) * 2, (n.r - 1.5) * 2);
+                    ctx.restore();
+                } else {
+                    ctx.fillStyle = '#37474f';
+                    ctx.beginPath();
+                    ctx.arc(n.x, n.y, n.r - 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#fff';
+                    ctx.font = 'bold 10px Segoe UI, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(n.sp.name.substring(0, 2).toUpperCase(), n.x, n.y + 3.5);
+                }
+
+                // Ring
+                ctx.beginPath();
+                ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+                ctx.lineWidth = (n.id === netSelectedId || n.id === netHoverId) ? 3.2 : 2.0;
+                ctx.strokeStyle = (n.id === netSelectedId || n.id === netHoverId)
+                    ? '#81d4fa'
+                    : (n.sp.neg_count > 0 && n.sp.pos_count === 0 ? '#ef5350' : '#4caf50');
+                ctx.stroke();
+
+                // Label
+                ctx.font = (n.id === activeFocus) ? 'bold 12px Segoe UI, sans-serif' : '11px Segoe UI, sans-serif';
+                const label = n.sp.name;
+                const tw = ctx.measureText(label).width;
+                ctx.fillStyle = 'rgba(16, 26, 33, 0.82)';
+                ctx.fillRect(n.x - tw / 2 - 4, n.y + n.r + 3, tw + 8, 15);
+                ctx.fillStyle = '#eceff1';
+                ctx.textAlign = 'center';
+                ctx.fillText(label, n.x, n.y + n.r + 14);
+
+                ctx.restore();
+            });
+
+            ctx.restore();
+        }
+
+        function HighlightedAlpha(flag) {
+            return flag ? 0.85 : 0.07;
+        }
+
+        (function setupNetworkEvents() {
+            const canvas = document.getElementById('network-canvas');
+            const stage = document.getElementById('network-stage');
+
+            function screenToWorld(clientX, clientY) {
+                const rect = canvas.getBoundingClientRect();
+                const sx = clientX - rect.left;
+                const sy = clientY - rect.top;
+                const W = stage.clientWidth || 800;
+                const H = stage.clientHeight || 580;
+                return {
+                    x: (sx - W / 2 - netPan.x) / netPan.zoom + W / 2,
+                    y: (sy - H / 2 - netPan.y) / netPan.zoom + H / 2
+                };
+            }
+
+            function findNodeAt(wx, wy) {
+                for (let i = netNodes.length - 1; i >= 0; i--) {
+                    const n = netNodes[i];
+                    const dx = n.x - wx, dy = n.y - wy;
+                    if (dx * dx + dy * dy <= (n.r + 3) * (n.r + 3)) return n;
+                }
+                return null;
+            }
+
+            canvas.addEventListener('mousedown', e => {
+                const w = screenToWorld(e.clientX, e.clientY);
+                const hit = findNodeAt(w.x, w.y);
+                netPan.moved = false;
+                if (hit) {
+                    netDragNode = hit;
+                    startNetworkSim(30);
+                } else {
+                    netPan.panning = true;
+                    netPan.startX = e.clientX - netPan.x;
+                    netPan.startY = e.clientY - netPan.y;
+                }
+            });
+
+            window.addEventListener('mousemove', e => {
+                if (currentTab !== 'network') return;
+                if (netDragNode) {
+                    netPan.moved = true;
+                    const w = screenToWorld(e.clientX, e.clientY);
+                    netDragNode.x = w.x;
+                    netDragNode.y = w.y;
+                    return;
+                }
+                if (netPan.panning) {
+                    netPan.moved = true;
+                    netPan.x = e.clientX - netPan.startX;
+                    netPan.y = e.clientY - netPan.startY;
+                    drawNetworkFrame();
+                    return;
+                }
+            });
+
+            canvas.addEventListener('mousemove', e => {
+                if (netDragNode || netPan.panning) return;
+                const w = screenToWorld(e.clientX, e.clientY);
+                const hit = findNodeAt(w.x, w.y);
+                const newHover = hit ? hit.id : null;
+                if (newHover !== netHoverId) {
+                    netHoverId = newHover;
+                    stage.style.cursor = hit ? 'pointer' : 'grab';
+                    drawNetworkFrame();
+                }
+                if (hit) {
+                    showTooltip(
+                        `<strong>${escapeHtml(hit.sp.name)}</strong><br>` +
+                        `Zeitfenster: <strong>${hit.sp.bins}</strong> (${hit.sp.detections} Rufe)<br>` +
+                        `Typ: ${escapeHtml(hit.sp.diel)} (Peak ${hit.sp.peak_hour})<br>` +
+                        `🟢 Partner: <strong>${hit.sp.pos_count}</strong> &bull; 🔴 Meidungen: <strong>${hit.sp.neg_count}</strong>`,
+                        e.clientX, e.clientY
+                    );
+                } else {
+                    hideTooltip();
+                }
+            });
+
+            window.addEventListener('mouseup', () => {
+                netDragNode = null;
+                netPan.panning = false;
+            });
+
+            canvas.addEventListener('mouseleave', () => {
+                netHoverId = null;
+                hideTooltip();
+                drawNetworkFrame();
+            });
+
+            canvas.addEventListener('click', e => {
+                if (netPan.moved) return;
+                const w = screenToWorld(e.clientX, e.clientY);
+                const hit = findNodeAt(w.x, w.y);
+                netSelectedId = hit ? hit.id : null;
+                document.getElementById('net-search').value = hit ? String(hit.id) : '';
+                updateNetworkSidebar();
+                drawNetworkFrame();
+            });
+
+            canvas.addEventListener('dblclick', e => {
+                const w = screenToWorld(e.clientX, e.clientY);
+                const hit = findNodeAt(w.x, w.y);
+                if (hit) openSpeciesFocus(hit.id);
+            });
+
+            canvas.addEventListener('wheel', e => {
+                e.preventDefault();
+                const factor = e.deltaY < 0 ? 1.12 : 0.89;
+                netPan.zoom = Math.max(0.4, Math.min(3.0, netPan.zoom * factor));
+                drawNetworkFrame();
+            }, { passive: false });
+        })();
+
+        // ======================== TAB 3: MATRIX HEATMAP ========================
+        function cellColor(pair, metric) {
+            if (!pair) return '#1e2b33';
+            if (pair.cat === 'separated') return '#132433';
+
+            if (metric === 'cat') {
+                if (pair.cat === 'positive') return '#2e7d32';
+                if (pair.cat === 'negative') return '#c62828';
+                if (pair.z <= -1.96 && pair.exp >= 2.0) return '#ef6c00';
+                return '#313f47';
+            }
+
+            const val = metric === 'z' ? pair.z : (pair.log2_lift * 3.0);
+            if (Math.abs(val) < 0.8) return '#2d3a42';
+
+            if (val > 0) {
+                const t = Math.min(1.0, val / 10.0);
+                const r = Math.round(45 - t * 15);
+                const g = Math.round(80 + t * 135);
+                const b = Math.round(68 + t * 25);
+                return `rgb(${r},${g},${b})`;
+            } else {
+                const t = Math.min(1.0, Math.abs(val) / 5.0);
+                const r = Math.round(90 + t * 145);
+                const g = Math.round(52 - t * 12);
+                const b = Math.round(52 - t * 12);
+                return `rgb(${r},${g},${b})`;
+            }
+        }
+
+        function drawMatrix() {
+            if (!coData || coData.insufficient_data) return;
+            const sortMode = document.getElementById('mat-sort').value;
+            const metric = document.getElementById('mat-metric').value;
+            const limitN = parseInt(document.getElementById('mat-limit').value, 10) || 50;
+
+            let baseIds = [];
+            if (sortMode === 'cluster') {
+                baseIds = [...coData.cluster_order];
+            } else if (sortMode === 'bins') {
+                baseIds = [...coData.species].sort((a, b) => b.bins - a.bins).map(s => s.id);
+            } else {
+                baseIds = [...coData.species].sort((a, b) => a.name.localeCompare(b.name, 'de')).map(s => s.id);
+            }
+
+            if (baseIds.length > limitN) {
+                const topSet = new Set([...coData.species].sort((a, b) => b.bins - a.bins).slice(0, limitN).map(s => s.id));
+                baseIds = baseIds.filter(id => topSet.has(id));
+            }
+
+            matOrder = baseIds;
+            const N = matOrder.length;
+            const cell = N > 55 ? 16 : (N > 38 ? 19 : 23);
+            const labelSpace = 155;
+            const padR = 20, padB = 20;
+            const W = labelSpace + N * cell + padR;
+            const H = labelSpace + N * cell + padB;
+
+            const canvas = document.getElementById('matrix-canvas');
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = W * dpr;
+            canvas.height = H * dpr;
+            canvas.style.width = W + 'px';
+            canvas.style.height = H + 'px';
+
+            matLayout = { cell, labelSpace, N, metric };
+
+            const ctx = canvas.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.fillStyle = '#172026';
+            ctx.fillRect(0, 0, W, H);
+
+            // Labels
+            ctx.font = (cell <= 17 ? '10.5px' : '11.5px') + ' Segoe UI, sans-serif';
+            for (let idx = 0; idx < N; idx++) {
+                const sp = coData.species[matOrder[idx]];
+                const isHi = matHoverCell && (matHoverCell.r === idx || matHoverCell.c === idx);
+                ctx.fillStyle = isHi ? '#81d4fa' : '#cfd8dc';
+
+                // Left row label
+                ctx.textAlign = 'right';
+                ctx.fillText(sp.name, labelSpace - 7, labelSpace + idx * cell + cell * 0.72);
+
+                // Top rotated column label
+                ctx.save();
+                ctx.translate(labelSpace + idx * cell + cell * 0.65, labelSpace - 7);
+                ctx.rotate(-Math.PI / 3);
+                ctx.textAlign = 'left';
+                ctx.fillText(sp.name, 0, 0);
+                ctx.restore();
+            }
+
+            // Cells
+            for (let r = 0; r < N; r++) {
+                const id1 = matOrder[r];
+                for (let c = 0; c < N; c++) {
+                    const id2 = matOrder[c];
+                    const x = labelSpace + c * cell;
+                    const y = labelSpace + r * cell;
+
+                    if (id1 === id2) {
+                        ctx.fillStyle = '#455a64';
+                        ctx.fillRect(x, y, cell - 1, cell - 1);
+                        continue;
+                    }
+
+                    const pair = pairLookup[getPairKey(id1, id2)];
+                    ctx.fillStyle = cellColor(pair, metric);
+                    ctx.fillRect(x, y, cell - 1, cell - 1);
+
+                    // Mark FDR significant cells with a tiny bright dot
+                    if (pair && (pair.cat === 'positive' || pair.cat === 'negative') && cell >= 16) {
+                        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+                        ctx.beginPath();
+                        ctx.arc(x + (cell - 1) / 2, y + (cell - 1) / 2, 1.6, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+
+            // Crosshair
+            if (matHoverCell && matHoverCell.r < N && matHoverCell.c < N) {
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(
+                    labelSpace + matHoverCell.c * cell - 0.5,
+                    labelSpace + matHoverCell.r * cell - 0.5,
+                    cell,
+                    cell
+                );
+            }
+        }
+
+        (function setupMatrixEvents() {
+            const canvas = document.getElementById('matrix-canvas');
+            canvas.addEventListener('mousemove', e => {
+                if (!matLayout) return;
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                const c = Math.floor((mx - matLayout.labelSpace) / matLayout.cell);
+                const r = Math.floor((my - matLayout.labelSpace) / matLayout.cell);
+
+                if (r >= 0 && r < matLayout.N && c >= 0 && c < matLayout.N && r !== c) {
+                    if (!matHoverCell || matHoverCell.r !== r || matHoverCell.c !== c) {
+                        matHoverCell = { r, c };
+                        drawMatrix();
+                    }
+                    const id1 = matOrder[r], id2 = matOrder[c];
+                    const pair = pairLookup[getPairKey(id1, id2)];
+                    if (pair) {
+                        canvas.style.cursor = 'pointer';
+                        showTooltip(pairTooltipHtml(pair), e.clientX, e.clientY);
+                    }
+                } else {
+                    if (matHoverCell) {
+                        matHoverCell = null;
+                        drawMatrix();
+                    }
+                    canvas.style.cursor = 'default';
+                    hideTooltip();
+                }
+            });
+
+            canvas.addEventListener('mouseleave', () => {
+                matHoverCell = null;
+                hideTooltip();
+                if (matLayout) drawMatrix();
+            });
+
+            canvas.addEventListener('click', e => {
+                if (!matLayout || !matHoverCell) return;
+                const id1 = matOrder[matHoverCell.r];
+                const id2 = matOrder[matHoverCell.c];
+                if (id1 === id2) return;
+                const pair = pairLookup[getPairKey(id1, id2)];
+                if (!pair) return;
+                const s1 = coData.species[pair.s1];
+                const s2 = coData.species[pair.s2];
+                const box = document.getElementById('matrix-pair-detail');
+                box.style.display = 'block';
+                box.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                        <div style="display:flex; align-items:center; gap:10px;">
+                            ${iconHtml(s1, 32)} <strong>${escapeHtml(s1.name)}</strong>
+                            <span style="color:#81d4fa;">&harr;</span>
+                            ${iconHtml(s2, 32)} <strong>${escapeHtml(s2.name)}</strong>
+                            &nbsp; ${categoryLabel(pair)}
+                        </div>
+                        <div style="display:flex; gap:8px;">
+                            <button class="co-btn" style="background:#5c6bc0; padding:6px 12px;" onclick="openSpeciesFocus(${s1.id})">Fokus: ${escapeHtml(s1.name)}</button>
+                            <button class="co-btn" style="background:#5c6bc0; padding:6px 12px;" onclick="openSpeciesFocus(${s2.id})">Fokus: ${escapeHtml(s2.name)}</button>
+                        </div>
+                    </div>
+                    <div style="margin-top:8px; color:#cfd8dc; font-size:0.92em;">
+                        Gemeinsame Zeitfenster (<em>O</em>): <strong>${pair.obs}</strong> &bull;
+                        Zufallserwartung (<em>E</em>): <strong>${pair.exp.toFixed(2)}</strong> &bull;
+                        Faktor (<em>O/E</em>): <strong>${pair.lift.toFixed(2)}×</strong> &bull;
+                        Mantel–Haenszel <em>Z</em>: <strong>${pair.z >= 0 ? '+' : ''}${pair.z.toFixed(2)}</strong> &bull;
+                        FDR <em>q</em>: <strong>${formatQ(pair.q)}</strong>
+                    </div>
+                `;
+            });
+        })();
+
+        // ======================== TAB 4: SINGLE SPECIES FOCUS ========================
+        function renderFocusSpecies() {
+            if (!coData || coData.insufficient_data) return;
+            const sel = document.getElementById('focus-select');
+            const spId = parseInt(sel.value, 10);
+            const sp = coData.species[spId];
+            if (!sp) return;
+
+            document.getElementById('focus-species-link').href = `/species?species=${encodeURIComponent(sp.name)}`;
+
+            const header = document.getElementById('focus-profile-header');
+            const avatar = sp.icon
+                ? `<img src="${escapeHtml(sp.icon)}" class="sp-avatar" alt="">`
+                : `<span class="mini-placeholder" style="width:56px;height:56px;font-size:18px;">${escapeHtml(sp.name.substring(0, 2).toUpperCase())}</span>`;
+
+            header.innerHTML = `
+                <div style="display:flex; align-items:center; gap:15px;">
+                    ${avatar}
+                    <div>
+                        <div style="font-size:1.35em; font-weight:bold; color:#fff;">${escapeHtml(sp.name)}</div>
+                        <div class="sp-tags">
+                            <span class="sp-tag">📣 ${sp.detections.toLocaleString('de-DE')} Rufe</span>
+                            <span class="sp-tag">⏱️ ${sp.bins.toLocaleString('de-DE')} Zeitfenster</span>
+                            <span class="sp-tag">☀️ ${escapeHtml(sp.diel)} (Peak ${sp.peak_hour})</span>
+                            <span class="sp-tag">📅 Monate: ${escapeHtml(sp.months)}</span>
+                        </div>
+                    </div>
+                </div>
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                    <span class="badge badge-pos" style="font-size:0.9em; padding:5px 10px;">🟢 ${sp.pos_count} Partner</span>
+                    <span class="badge badge-neg" style="font-size:0.9em; padding:5px 10px;">🔴 ${sp.neg_count} Meidungen</span>
+                    <span class="badge badge-rand" style="font-size:0.9em; padding:5px 10px;">⚪ ${sp.rand_count} Zufall</span>
+                    <span class="badge badge-sep" style="font-size:0.9em; padding:5px 10px;">🔵 ${sp.sep_count} Zeitlich getrennt</span>
+                </div>
+            `;
+
+            const rel = coData.pairs.filter(p => p.s1 === sp.id || p.s2 === sp.id).map(p => {
+                const otherId = p.s1 === sp.id ? p.s2 : p.s1;
+                return { pair: p, other: coData.species[otherId] };
+            });
+
+            const posItems = rel.filter(x => x.pair.cat === 'positive').sort((a, b) => b.pair.z - a.pair.z);
+            const negItems = rel.filter(x => x.pair.cat === 'negative' || (x.pair.cat === 'random' && x.pair.z <= -1.96 && x.pair.exp >= 2.0)).sort((a, b) => a.pair.z - b.pair.z);
+            const randItems = rel.filter(x => x.pair.cat === 'random' && !(x.pair.z <= -1.96 && x.pair.exp >= 2.0)).sort((a, b) => b.pair.obs - a.pair.obs);
+            const sepItems = rel.filter(x => x.pair.cat === 'separated').sort((a, b) => b.other.bins - a.other.bins);
+
+            const singleRow = (item, mode) => {
+                const p = item.pair;
+                const o = item.other;
+                let badge = '';
+                if (mode === 'pos') badge = `<span class="badge badge-pos">${p.lift.toFixed(1)}× (Z=+${p.z.toFixed(1)})</span>`;
+                else if (mode === 'neg') {
+                    const cls = p.cat === 'negative' ? 'badge-neg' : 'badge-tend';
+                    const pre = p.cat === 'negative' ? '' : 'Tendenz ';
+                    badge = `<span class="badge ${cls}">${pre}${p.obs === 0 ? '0×' : p.lift.toFixed(2) + '×'} (Z=${p.z.toFixed(1)})</span>`;
+                } else if (mode === 'rand') {
+                    badge = `<span class="badge badge-rand">${p.lift.toFixed(2)}× (Z=${p.z >= 0 ? '+' : ''}${p.z.toFixed(1)})</span>`;
+                } else {
+                    badge = `<span class="badge badge-sep">E = ${p.exp.toFixed(2)}</span>`;
+                }
+
+                const subTxt = mode === 'sep'
+                    ? `${escapeHtml(o.diel)} (${o.peak_hour}) &bull; ${escapeHtml(o.months)}`
+                    : `Gemeinsam: <strong style="color:#cfd8dc;">${p.obs}</strong> | Erwartet: <strong>${p.exp.toFixed(1)}</strong>`;
+
+                return `
+                    <div class="pair-row" onclick="openSpeciesFocus(${o.id})"
+                         onmouseenter="showTooltip(pairTooltipHtml(pairLookup['${getPairKey(p.s1, p.s2)}']), event.clientX, event.clientY)"
+                         onmouseleave="hideTooltip()">
+                        <div>
+                            <div class="pair-birds">${iconHtml(o, 22)} <span class="pair-names">${escapeHtml(o.name)}</span></div>
+                            <div class="pair-meta" style="margin-top:2px;">${subTxt}</div>
+                        </div>
+                        <div class="pair-badges">${badge}</div>
+                    </div>
+                `;
+            };
+
+            document.getElementById('focus-list-pos').innerHTML = posItems.length
+                ? posItems.map(x => singleRow(x, 'pos')).join('')
+                : '<div style="color:#78909c; font-style:italic; padding:10px;">Keine signifikant positiven Partner für diese Art.</div>';
+
+            document.getElementById('focus-list-neg').innerHTML = negItems.length
+                ? negItems.map(x => singleRow(x, 'neg')).join('')
+                : '<div style="color:#78909c; font-style:italic; padding:10px;">Keine signifikanten Meidungen bei überlappender Aktivitätszeit.</div>';
+
+            document.getElementById('focus-list-rand').innerHTML = randItems.length
+                ? randItems.map(x => singleRow(x, 'rand')).join('')
+                : '<div style="color:#78909c; font-style:italic; padding:10px;">Keine Zufallspaare im gewählten Filter.</div>';
+
+            document.getElementById('focus-list-sep').innerHTML = sepItems.length
+                ? sepItems.map(x => singleRow(x, 'sep')).join('')
+                : '<div style="color:#78909c; font-style:italic; padding:10px;">Alle gefilterten Arten überlappen zeitlich mit dieser Art.</div>';
+
+            drawFocusBarChart(rel);
+        }
+
+        function drawFocusBarChart(relItems) {
+            const stage = document.getElementById('focus-bar-stage');
+            const canvas = document.getElementById('focus-bar-canvas');
+            const dpr = window.devicePixelRatio || 1;
+            const W = stage.clientWidth || 800;
+            const H = stage.clientHeight || 290;
+            canvas.width = W * dpr;
+            canvas.height = H * dpr;
+            canvas.style.width = W + 'px';
+            canvas.style.height = H + 'px';
+
+            const ctx = canvas.getContext('2d');
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, W, H);
+
+            const overlapping = relItems.filter(x => x.pair.exp >= 1.0 || x.pair.obs >= 2);
+            const topPos = [...overlapping].filter(x => x.pair.z > 0).sort((a, b) => b.pair.z - a.pair.z).slice(0, 6);
+            const topNeg = [...overlapping].filter(x => x.pair.z < 0).sort((a, b) => a.pair.z - b.pair.z).slice(0, 5).reverse();
+            const bars = [...topPos, ...topNeg];
+
+            if (bars.length === 0) {
+                ctx.fillStyle = '#90a4ae';
+                ctx.font = '14px Segoe UI, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('Nicht genügend zeitlich überlappende Artenpaare für das Balkenprofil.', W / 2, H / 2);
+                return;
+            }
+
+            const padL = 165, padR = 70, padT = 16, padB = 26;
+            const plotW = Math.max(120, W - padL - padR);
+            const plotH = H - padT - padB;
+            const maxAbsZ = Math.max(3.5, ...bars.map(b => Math.abs(b.pair.z)) ) * 1.1;
+            const zeroX = padL + plotW / 2;
+            const rowH = plotH / bars.length;
+
+            // Significance band [-1.96, +1.96]
+            const xNeg196 = zeroX - (1.96 / maxAbsZ) * (plotW / 2);
+            const xPos196 = zeroX + (1.96 / maxAbsZ) * (plotW / 2);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+            ctx.fillRect(xNeg196, padT, xPos196 - xNeg196, plotH);
+
+            ctx.strokeStyle = 'rgba(255, 183, 77, 0.45)';
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(xNeg196, padT); ctx.lineTo(xNeg196, padT + plotH);
+            ctx.moveTo(xPos196, padT); ctx.lineTo(xPos196, padT + plotH);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.strokeStyle = '#78909c';
+            ctx.beginPath();
+            ctx.moveTo(zeroX, padT);
+            ctx.lineTo(zeroX, padT + plotH);
+            ctx.stroke();
+
+            bars.forEach((item, idx) => {
+                const z = item.pair.z;
+                const y = padT + idx * rowH + 3;
+                const bh = Math.max(10, rowH - 7);
+                const bw = (Math.abs(z) / maxAbsZ) * (plotW / 2);
+                const bx = z >= 0 ? zeroX : zeroX - bw;
+
+                if (item.pair.cat === 'positive') ctx.fillStyle = '#4caf50';
+                else if (item.pair.cat === 'negative') ctx.fillStyle = '#ef5350';
+                else if (Math.abs(z) >= 1.96) ctx.fillStyle = '#ff9800';
+                else ctx.fillStyle = '#607d8b';
+
+                ctx.fillRect(bx, y, bw, bh);
+
+                ctx.fillStyle = '#eceff1';
+                ctx.font = '12px Segoe UI, sans-serif';
+                ctx.textAlign = 'right';
+                ctx.fillText(item.other.name, padL - 10, y + bh * 0.74);
+
+                ctx.fillStyle = '#b0bec5';
+                ctx.font = '11px Segoe UI, sans-serif';
+                ctx.textAlign = z >= 0 ? 'left' : 'right';
+                const valX = z >= 0 ? (zeroX + bw + 6) : (zeroX - bw - 6);
+                ctx.fillText(`Z=${z >= 0 ? '+' : ''}${z.toFixed(1)} (${item.pair.lift.toFixed(1)}×)`, valX, y + bh * 0.74);
+            });
+
+            ctx.fillStyle = '#90a4ae';
+            ctx.font = '11px Segoe UI, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('Grauer Mittelbereich [-1.96, +1.96] = Statistischer Zufall', zeroX, H - 6);
+        }
+
+        // Auto-Reload bei Filteränderung
+        ['f-year', 'f-period', 'f-bin', 'f-minbins'].forEach(id => {
+            document.getElementById(id).addEventListener('change', fetchCoOccurrenceData);
+        });
+
+        window.addEventListener('resize', () => {
+            if (!coData || coData.insufficient_data) return;
+            if (currentTab === 'overview') drawVolcanoPlot();
+            else if (currentTab === 'network') drawNetworkFrame();
+            else if (currentTab === 'focus') renderFocusSpecies();
+        });
+
+        // Initialer Start
+        fetchCoOccurrenceData();
+    </script>
+</body>
+</html>

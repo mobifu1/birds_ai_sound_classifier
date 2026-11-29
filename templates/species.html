@@ -89,6 +89,7 @@
                 <a href="/wiki" class="button-link" style="background:#4caf50; margin-left: 10px;">📖 Wiki</a>
                 <a href="/prediction" class="button-link" style="background:#ba68c8; margin-left: 10px;">🔮 Vorhersage</a>
                 <a href="/territory" class="button-link" style="background:#ff9800; margin-left: 10px;">🗺️ Revier</a>
+                <a href="/co_occurrence{% if selected_species and selected_species != 'Wartebereich' %}?species={{ selected_species|urlencode }}{% endif %}" class="button-link" style="background:#5c6bc0; margin-left: 10px;">🤝 Auftreten</a>
                 <a href="/intersection" class="button-link" style="background:#00bcd4; margin-left: 10px;">🔗 Schnittmengen</a>
                 <a href="/fft" class="button-link" style="background:#ef5350; margin-left: 10px;">📈 FFT</a>
                 <a href="/birdweather_stations" class="button-link" style="background:#0288d1; margin-left: 10px;">🌍 Birdweather Stationen</a>

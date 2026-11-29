@@ -44,7 +44,7 @@ from birdnetlib import Recording
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V1.4.2"
+APP_VERSION = "V1.4.3-RC1"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -2439,6 +2439,407 @@ def territory_page():
     }
     
     return render_template('territory.html', threshold=round(threshold, 1), min_calls=min_calls, categories=categories)
+
+
+@app.route('/co_occurrence')
+def co_occurrence_page():
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("SELECT DISTINCT strftime('%Y', timestamp) FROM detections WHERE timestamp IS NOT NULL AND species != 'IGNORED_LOW_CONFIDENCE'")
+    years = [row[0] for row in c.fetchall() if row[0]]
+    conn.close()
+
+    current_year = str(datetime.datetime.now().year)
+    if not years:
+        years = [current_year]
+    years.sort(reverse=True)
+
+    focus_species = request.args.get('species', '').strip()
+    if focus_species == 'Wartebereich':
+        focus_species = ''
+
+    return render_template(
+        'co_occurrence.html',
+        available_years=years,
+        focus_species=focus_species
+    )
+
+
+@app.route('/api/co_occurrence_data')
+def api_co_occurrence_data():
+    import math
+    from collections import Counter, defaultdict
+
+    year_param = request.args.get('year', 'all').strip()
+    period_param = request.args.get('period', 'all').strip()
+
+    try:
+        bin_minutes = int(request.args.get('bin_minutes', 10))
+    except (ValueError, TypeError):
+        bin_minutes = 10
+    if bin_minutes not in (3, 5, 10, 15, 30):
+        bin_minutes = 10
+
+    try:
+        min_bins = int(request.args.get('min_bins', 25))
+    except (ValueError, TypeError):
+        min_bins = 25
+    min_bins = max(3, min(500, min_bins))
+
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    if year_param != 'all' and len(year_param) == 4 and year_param.isdigit():
+        c.execute(
+            "SELECT species, timestamp FROM detections WHERE timestamp IS NOT NULL AND species != 'IGNORED_LOW_CONFIDENCE' AND strftime('%Y', timestamp) = ?",
+            (year_param,)
+        )
+    else:
+        year_param = 'all'
+        c.execute(
+            "SELECT species, timestamp FROM detections WHERE timestamp IS NOT NULL AND species != 'IGNORED_LOW_CONFIDENCE'"
+        )
+    rows = c.fetchall()
+    conn.close()
+
+    if not rows:
+        return jsonify({
+            'insufficient_data': True,
+            'message': 'Keine Erkennungen für den gewählten Zeitraum in der Datenbank gefunden.',
+            'summary': {
+                'total_detections': 0,
+                'total_species_raw': 0,
+                'filtered_rare_species': 0,
+                'eligible_species': 0,
+                'active_bins_total': 0,
+                'strata_count': 0
+            }
+        })
+
+    def matches_period(month_int):
+        if period_param == 'all':
+            return True
+        if period_param == 'spring':
+            return month_int in (3, 4, 5)
+        if period_param == 'summer':
+            return month_int in (6, 7, 8)
+        if period_param == 'autumn':
+            return month_int in (9, 10, 11)
+        if period_param == 'winter':
+            return month_int in (12, 1, 2)
+        if period_param.startswith('m') and len(period_param) == 3 and period_param[1:].isdigit():
+            m_target = int(period_param[1:])
+            if 1 <= m_target <= 12:
+                return month_int == m_target
+        return True
+
+    # Cache Datums-Metadaten für alle vorkommenden Kalendertage
+    date_meta = {}
+    occupied_date_hours = set()
+    for _, ts in rows:
+        if len(ts) < 16:
+            continue
+        d_str = ts[:10]
+        h_str = ts[11:13]
+        if not h_str.isdigit():
+            continue
+        h_int = int(h_str)
+        if d_str not in date_meta:
+            try:
+                d_obj = datetime.date.fromisoformat(d_str)
+                iso = d_obj.isocalendar()
+                date_meta[d_str] = (d_obj.toordinal(), d_obj.month, f"{iso[0]}-W{iso[1]:02d}")
+            except ValueError:
+                date_meta[d_str] = None
+        meta = date_meta[d_str]
+        if meta is not None and 0 <= h_int < 24:
+            occupied_date_hours.add(meta[0] * 24 + h_int)
+
+    # Rekonstruktion der aktiven Aufnahmestunden (inkl. stiller Nachtstunden bei laufendem System, Lücke <= 10h;
+    # längere Abschaltzeiten werden exakt ausgeschlossen, um künstliche gemeinsame Nullen zu vermeiden)
+    sorted_hour_ords = sorted(occupied_date_hours)
+    active_hour_ords = set(sorted_hour_ords)
+    for idx_h in range(len(sorted_hour_ords) - 1):
+        h_curr = sorted_hour_ords[idx_h]
+        h_next = sorted_hour_ords[idx_h + 1]
+        gap = h_next - h_curr
+        if 1 < gap <= 10:
+            for h_fill in range(h_curr + 1, h_next):
+                active_hour_ords.add(h_fill)
+
+    ord_to_meta = {}
+    active_hours_per_stratum = Counter()
+    for h_ord in active_hour_ords:
+        day_ord, h_int = divmod(h_ord, 24)
+        if day_ord not in ord_to_meta:
+            d_obj = datetime.date.fromordinal(day_ord)
+            if year_param != 'all' and f"{d_obj.year:04d}" != year_param:
+                ord_to_meta[day_ord] = None
+            else:
+                iso = d_obj.isocalendar()
+                ord_to_meta[day_ord] = (d_obj.month, f"{iso[0]}-W{iso[1]:02d}")
+        m_info = ord_to_meta[day_ord]
+        if m_info is not None and matches_period(m_info[0]):
+            active_hours_per_stratum[(m_info[1], h_int)] += 1
+
+    # Detektionen in kurze Zeitfenster (Präsenz/Absenz) einsortieren
+    bin_species = defaultdict(set)
+    sp_det_counts = Counter()
+    sp_hour_counts = defaultdict(lambda: [0] * 24)
+    sp_months = defaultdict(set)
+    total_detections_filtered = 0
+
+    for sp, ts in rows:
+        if len(ts) < 16:
+            continue
+        d_str = ts[:10]
+        meta = date_meta.get(d_str)
+        if meta is None:
+            continue
+        day_ord, month_int, yw_key = meta
+        if not matches_period(month_int):
+            continue
+        try:
+            h_int = int(ts[11:13])
+            min_int = int(ts[14:16])
+        except ValueError:
+            continue
+        if not (0 <= h_int < 24 and 0 <= min_int < 60):
+            continue
+
+        m_bin = min_int // bin_minutes
+        bin_species[(yw_key, h_int, day_ord, m_bin)].add(sp)
+        sp_det_counts[sp] += 1
+        sp_hour_counts[sp][h_int] += 1
+        sp_months[sp].add(month_int)
+        total_detections_filtered += 1
+
+    sp_bin_counts = Counter()
+    for spset in bin_species.values():
+        for sp in spset:
+            sp_bin_counts[sp] += 1
+
+    total_species_raw = len(sp_bin_counts)
+    eligible_species = sorted([sp for sp, cnt in sp_bin_counts.items() if cnt >= min_bins])
+    filtered_rare_count = total_species_raw - len(eligible_species)
+    S = len(eligible_species)
+
+    bins_per_hour = 60 // bin_minutes
+    total_active_bins = sum(cnt * bins_per_hour for cnt in active_hours_per_stratum.values())
+
+    if S < 2:
+        return jsonify({
+            'insufficient_data': True,
+            'message': (
+                f'Für diesen Filter erfüllen nur {S} Vogelart(en) das Mindestkriterium von {min_bins} '
+                f'belegten Zeitfenstern ({filtered_rare_count} seltene Arten wurden zur Rauschunterdrückung gefiltert). '
+                f'Bitte wählen Sie einen größeren Zeitraum oder reduzieren Sie „Min. Zeitfenster“.'
+            ),
+            'summary': {
+                'total_detections': total_detections_filtered,
+                'total_species_raw': total_species_raw,
+                'filtered_rare_species': filtered_rare_count,
+                'eligible_species': S,
+                'active_bins_total': total_active_bins,
+                'strata_count': len(active_hours_per_stratum)
+            }
+        })
+
+    sp_idx = {sp: i for i, sp in enumerate(eligible_species)}
+    strata_bins = defaultdict(list)
+    for (yw_key, h_int, day_ord, m_bin), spset in bin_species.items():
+        idxs = [sp_idx[sp] for sp in spset if sp in sp_idx]
+        if idxs:
+            strata_bins[(yw_key, h_int)].append(idxs)
+
+    # Doppelt stratifiziertes Cochran-Mantel-Haenszel-Modell über (Kalenderwoche x Tagesstunde)
+    O = np.zeros((S, S), dtype=np.float64)
+    E = np.zeros((S, S), dtype=np.float64)
+    V = np.zeros((S, S), dtype=np.float64)
+    overlap_strata = np.zeros((S, S), dtype=np.int32)
+    used_strata_count = 0
+
+    for stratum_key, bin_list in strata_bins.items():
+        n_active_h = active_hours_per_stratum.get(stratum_key, 1)
+        n_s = max(n_active_h * bins_per_hour, len(bin_list))
+        if n_s <= 1:
+            continue
+        used_strata_count += 1
+
+        X = np.zeros((len(bin_list), S), dtype=np.float64)
+        for r_i, idxs in enumerate(bin_list):
+            X[r_i, idxs] = 1.0
+
+        a = X.sum(axis=0)
+        O += X.T @ X
+        E += np.outer(a, a) / n_s
+        rem = n_s - a
+        V += (np.outer(a, a) * np.outer(rem, rem)) / (n_s * n_s * (n_s - 1))
+
+        present_mask = (a > 0).astype(np.int32)
+        overlap_strata += np.outer(present_mask, present_mask)
+
+    # Paarweise Teststatistik + Benjamini-Hochberg FDR-Korrektur
+    raw_pairs = []
+    testable_indices = []
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+
+    for i in range(S):
+        for j in range(i + 1, S):
+            obs = int(round(O[i, j]))
+            exp = float(E[i, j])
+            var = float(V[i, j])
+            ov_strata = int(overlap_strata[i, j])
+
+            if var > 1e-12:
+                diff = obs - exp
+                adj_diff = max(0.0, abs(diff) - 0.5)
+                z = (1.0 if diff >= 0 else -1.0) * (adj_diff / math.sqrt(var))
+                p = math.erfc(abs(z) * inv_sqrt2)
+                testable_indices.append(len(raw_pairs))
+            else:
+                z = 0.0
+                p = 1.0
+
+            log2_lift = math.log2((obs + 0.5) / (exp + 0.5))
+            lift = (obs / exp) if exp >= 0.1 else ((obs + 0.25) / (exp + 0.25))
+
+            raw_pairs.append({
+                's1': i,
+                's2': j,
+                'obs': obs,
+                'exp': round(exp, 2),
+                'lift': round(lift, 2),
+                'log2_lift': round(log2_lift, 3),
+                'z': round(z, 2),
+                'p': p,
+                'ov_strata': ov_strata
+            })
+
+    q_values = [1.0] * len(raw_pairs)
+    m_tests = len(testable_indices)
+    if m_tests > 0:
+        sorted_testable = sorted(testable_indices, key=lambda idx_k: raw_pairs[idx_k]['p'])
+        min_q = 1.0
+        for rank_rev in range(m_tests - 1, -1, -1):
+            pair_idx = sorted_testable[rank_rev]
+            rank = rank_rev + 1
+            q_val = min(min_q, raw_pairs[pair_idx]['p'] * m_tests / rank)
+            min_q = q_val
+            q_values[pair_idx] = min(1.0, q_val)
+
+    pos_counts = [0] * S
+    neg_counts = [0] * S
+    rand_counts = [0] * S
+    sep_counts = [0] * S
+    cat_totals = {'positive': 0, 'negative': 0, 'random': 0, 'separated': 0}
+
+    Z_mat = np.zeros((S, S), dtype=np.float64)
+
+    for k, pair in enumerate(raw_pairs):
+        q_val = q_values[k]
+        pair['q'] = round(q_val, 6)
+        del pair['p']
+
+        i, j = pair['s1'], pair['s2']
+        obs = pair['obs']
+        exp = pair['exp']
+        z_val = pair['z']
+        Z_mat[i, j] = z_val
+        Z_mat[j, i] = z_val
+
+        if q_val < 0.05 and obs > exp:
+            cat = 'positive'
+            pos_counts[i] += 1
+            pos_counts[j] += 1
+        elif q_val < 0.05 and obs < exp and exp >= 2.0:
+            cat = 'negative'
+            neg_counts[i] += 1
+            neg_counts[j] += 1
+        elif exp < 1.0:
+            cat = 'separated'
+            sep_counts[i] += 1
+            sep_counts[j] += 1
+        else:
+            cat = 'random'
+            rand_counts[i] += 1
+            rand_counts[j] += 1
+
+        pair['cat'] = cat
+        cat_totals[cat] += 1
+
+    # Hierarchische Cluster-Reihenfolge für die Heatmap
+    cluster_order = list(range(S))
+    if S >= 3:
+        try:
+            from scipy.cluster.hierarchy import linkage, leaves_list
+            from scipy.spatial.distance import squareform
+            sim = np.tanh(Z_mat / 6.0)
+            dist = np.clip(1.0 - sim, 0.0, 2.0)
+            np.fill_diagonal(dist, 0.0)
+            cluster_order = [int(x) for x in leaves_list(linkage(squareform(dist), method='average'))]
+        except Exception:
+            cluster_order = sorted(range(S), key=lambda idx_s: sp_bin_counts[eligible_species[idx_s]], reverse=True)
+
+    # Vogel-Icons und ökologische Tageszeit-Signatur aufbereiten
+    icon_dir = os.path.join(app.root_path, 'static', 'bird_icons')
+    available_icons = set(os.listdir(icon_dir)) if os.path.exists(icon_dir) else set()
+    month_names_short = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+
+    species_info = []
+    for i, sp in enumerate(eligible_species):
+        h_hist = sp_hour_counts[sp]
+        total_sp_det = max(1, sp_det_counts[sp])
+        peak_h = int(np.argmax(h_hist))
+        night_calls = sum(h_hist[h] for h in (22, 23, 0, 1, 2, 3))
+        dawn_dusk_calls = sum(h_hist[h] for h in (4, 5, 6, 19, 20, 21))
+        night_share = night_calls / total_sp_det
+        dawn_share = dawn_dusk_calls / total_sp_det
+
+        if night_share >= 0.45:
+            diel_label = "Nacht-/Dämmerungsaktiv"
+        elif dawn_share >= 0.60:
+            diel_label = "Morgen-/Abendchor"
+        else:
+            diel_label = "Tagaktiv"
+
+        m_sorted = sorted(sp_months[sp])
+        months_str = ", ".join(month_names_short[m - 1] for m in m_sorted)
+        icon_file = f"{sp}.png"
+        icon_url = f"/static/bird_icons/{icon_file}" if icon_file in available_icons else None
+
+        species_info.append({
+            'id': i,
+            'name': sp,
+            'icon': icon_url,
+            'detections': int(sp_det_counts[sp]),
+            'bins': int(sp_bin_counts[sp]),
+            'peak_hour': f"{peak_h:02d}:00–{(peak_h + 1) % 24:02d}:00",
+            'diel': diel_label,
+            'months': months_str,
+            'pos_count': pos_counts[i],
+            'neg_count': neg_counts[i],
+            'rand_count': rand_counts[i],
+            'sep_count': sep_counts[i]
+        })
+
+    return jsonify({
+        'insufficient_data': False,
+        'summary': {
+            'total_detections': total_detections_filtered,
+            'total_species_raw': total_species_raw,
+            'filtered_rare_species': filtered_rare_count,
+            'eligible_species': S,
+            'total_pairs': len(raw_pairs),
+            'active_bins_total': total_active_bins,
+            'strata_count': used_strata_count,
+            'bin_minutes': bin_minutes,
+            'min_bins': min_bins,
+            'categories': cat_totals
+        },
+        'species': species_info,
+        'pairs': raw_pairs,
+        'cluster_order': cluster_order
+    })
 
 
 @app.route('/intersection')

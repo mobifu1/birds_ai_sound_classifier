@@ -314,6 +314,10 @@
             border-radius: 10px;
             padding: 16px;
             margin-bottom: 20px;
+            box-sizing: border-box;
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
         }
         .viz-toolbar {
             display: flex;
@@ -328,34 +332,54 @@
         .canvas-stage {
             position: relative;
             width: 100%;
+            max-width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
             background: #172026;
             border: 1px solid #32444f;
             border-radius: 8px;
             overflow: hidden;
         }
+        .canvas-stage canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
         canvas {
             display: block;
         }
 
-        /* Network Sidebar Layout */
+        /* Network Layout (Graph full-width on top, Inspector below) */
         .net-layout {
-            display: grid;
-            grid-template-columns: 1fr 310px;
+            display: flex;
+            flex-direction: column;
             gap: 15px;
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
         }
-        @media (max-width: 980px) {
-            .net-layout {
-                grid-template-columns: 1fr;
-            }
+        .net-layout > div {
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
         }
         .net-sidebar {
             background: #1c272e;
             border: 1px solid #32444f;
             border-radius: 8px;
-            padding: 14px;
+            padding: 14px 16px;
             text-align: left;
-            max-height: 620px;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+            max-height: 460px;
             overflow-y: auto;
+        }
+        .net-inspector-cols {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 16px;
         }
 
         /* Floating Tooltip */
@@ -442,7 +466,7 @@
     </style>
 </head>
 <body>
-    <div class="container" style="max-width: 96%;">
+    <div class="container" style="max-width: 96%; box-sizing: border-box;">
         <div class="header-container">
             <h1>🤝 Gemeinsames &amp; Getrenntes Auftreten</h1>
             <div style="margin-top: 10px;">
@@ -697,21 +721,21 @@
 
                     <div class="net-layout">
                         <div>
-                            <div class="canvas-stage" id="network-stage" style="height: 580px; cursor: grab;">
+                            <div class="canvas-stage" id="network-stage" style="height: min(580px, 72vh); min-height: 360px; cursor: grab;">
                                 <canvas id="network-canvas"></canvas>
                             </div>
                             <div class="legend-row">
                                 <span><span style="display:inline-block;width:22px;height:3px;background:#4caf50;vertical-align:middle;margin-right:5px;"></span>Gemeinsames Auftreten (durchgezogen)</span>
                                 <span><span style="display:inline-block;width:22px;border-top:3px dashed #ef5350;vertical-align:middle;margin-right:5px;"></span>Meidung / Trennung (gestrichelt)</span>
-                                <span style="color:#78909c;">💡 Ziehen = Knoten bewegen &bull; Mausrad = Zoom &bull; Klick = Details rechts &bull; Doppelklick = Arten-Fokus</span>
+                                <span style="color:#78909c;">💡 Ziehen = Knoten bewegen &bull; Mausrad = Zoom &bull; Klick = Details unten im Inspektor &bull; Doppelklick = Arten-Fokus</span>
                             </div>
                         </div>
                         <div class="net-sidebar" id="net-sidebar">
                             <h4 style="margin-top:0; color:#81d4fa;">🧭 Netzwerk-Inspektor</h4>
-                            <p style="color:#90a4ae; font-size:0.9em;">
-                                Klicken Sie im Netzwerk auf eine Vogelart (oder wählen Sie oben eine Art aus), um alle signifikanten Partner- und Meidungsbeziehungen dieser Art im Detail zu inspizieren.
+                            <p style="color:#90a4ae; font-size:0.9em; margin-bottom:10px;">
+                                Klicken Sie oben im Netzwerk auf eine Vogelart (oder wählen Sie in der Filterleiste eine Art aus), um alle signifikanten Partner- und Meidungsbeziehungen dieser Art im Detail zu inspizieren.
                             </p>
-                            <div id="net-stats-summary" style="margin-top:14px; font-size:0.88em; color:#cfd8dc;"></div>
+                            <div id="net-stats-summary" style="margin-top:10px; font-size:0.88em; color:#cfd8dc;"></div>
                         </div>
                     </div>
                 </div>
@@ -752,7 +776,7 @@
                         </div>
                     </div>
 
-                    <div style="overflow:auto; max-height: 760px; background:#172026; border:1px solid #32444f; border-radius:8px; padding:8px;">
+                    <div style="overflow:auto; max-height: 760px; max-width: 100%; box-sizing: border-box; background:#172026; border:1px solid #32444f; border-radius:8px; padding:8px;">
                         <canvas id="matrix-canvas" style="margin: 0 auto;"></canvas>
                     </div>
 
@@ -846,6 +870,7 @@
         let netHoverId = null;
         let netDragNode = null;
         let netPan = { x: 0, y: 0, zoom: 1.0, panning: false, startX: 0, startY: 0, moved: false };
+        let netLastSize = { w: 0, h: 0 };
 
         // Matrix state
         let matOrder = [];
@@ -1015,6 +1040,8 @@
 
                     document.getElementById('main-content').style.display = 'block';
                     netNodes = [];
+                    netLastSize = { w: 0, h: 0 };
+                    netPan = { x: 0, y: 0, zoom: 1.0, panning: false, startX: 0, startY: 0, moved: false };
                     matHoverCell = null;
                     document.getElementById('matrix-pair-detail').style.display = 'none';
 
@@ -1153,10 +1180,12 @@
             const dpr = window.devicePixelRatio || 1;
             const W = stage.clientWidth || 800;
             const H = stage.clientHeight || 430;
-            canvas.width = W * dpr;
-            canvas.height = H * dpr;
-            canvas.style.width = W + 'px';
-            canvas.style.height = H + 'px';
+            const targetW = Math.round(W * dpr);
+            const targetH = Math.round(H * dpr);
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+                canvas.width = targetW;
+                canvas.height = targetH;
+            }
 
             const ctx = canvas.getContext('2d');
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1337,6 +1366,42 @@
         })();
 
         // ======================== TAB 2: FORCE NETWORK ========================
+        function clampNetworkNode(n, W, H) {
+            const padX = Math.min(W * 0.25, Math.max(n.r + 18, 44));
+            const padTop = Math.min(H * 0.25, n.r + 10);
+            const padBot = Math.min(H * 0.25, n.r + 22);
+            const minX = padX, maxX = Math.max(padX, W - padX);
+            const minY = padTop, maxY = Math.max(padTop, H - padBot);
+            if (n.x < minX) { n.x = minX; if (n.vx < 0) n.vx = 0; }
+            else if (n.x > maxX) { n.x = maxX; if (n.vx > 0) n.vx = 0; }
+            if (n.y < minY) { n.y = minY; if (n.vy < 0) n.vy = 0; }
+            else if (n.y > maxY) { n.y = maxY; if (n.vy > 0) n.vy = 0; }
+        }
+
+        function clampNetworkPan(W, H) {
+            const z = Math.max(0.5, netPan.zoom || 1.0);
+            const maxPanX = ((Math.max(1.0, z) - 1.0) * W) / 2 + Math.min(120, W * 0.18);
+            const maxPanY = ((Math.max(1.0, z) - 1.0) * H) / 2 + Math.min(90, H * 0.18);
+            netPan.x = Math.max(-maxPanX, Math.min(maxPanX, netPan.x));
+            netPan.y = Math.max(-maxPanY, Math.min(maxPanY, netPan.y));
+        }
+
+        function syncNetworkStageBounds(W, H) {
+            if (W <= 0 || H <= 0) return;
+            if (netNodes.length > 0 && netLastSize.w > 0 && netLastSize.h > 0 &&
+                (Math.abs(W - netLastSize.w) > 1 || Math.abs(H - netLastSize.h) > 1)) {
+                const sx = W / netLastSize.w;
+                const sy = H / netLastSize.h;
+                netNodes.forEach(n => {
+                    n.x *= sx;
+                    n.y *= sy;
+                    clampNetworkNode(n, W, H);
+                });
+                clampNetworkPan(W, H);
+            }
+            netLastSize = { w: W, h: H };
+        }
+
         function rebuildNetwork() {
             if (!coData || coData.insufficient_data) return;
             const mode = document.getElementById('net-mode').value;
@@ -1371,6 +1436,7 @@
             const stage = document.getElementById('network-stage');
             const W = stage.clientWidth || 800;
             const H = stage.clientHeight || 580;
+            syncNetworkStageBounds(W, H);
 
             const oldPos = {};
             netNodes.forEach(n => { oldPos[n.id] = { x: n.x, y: n.y }; });
@@ -1381,7 +1447,7 @@
                 const angle = (2 * Math.PI * idx) / countN;
                 const radOrbit = Math.min(W, H) * 0.34;
                 const rNode = Math.max(13, Math.min(27, 9 + Math.log10(sp.bins + 1) * 5.2));
-                return {
+                const node = {
                     id: sp.id,
                     sp: sp,
                     r: rNode,
@@ -1390,7 +1456,12 @@
                     vx: 0,
                     vy: 0
                 };
+                clampNetworkNode(node, W, H);
+                return node;
             });
+
+            netLastSize = { w: W, h: H };
+            clampNetworkPan(W, H);
 
             const nodeMap = {};
             netNodes.forEach(n => { nodeMap[n.id] = n; });
@@ -1412,6 +1483,7 @@
         function resetNetworkView() {
             netPan = { x: 0, y: 0, zoom: 1.0, panning: false, startX: 0, startY: 0, moved: false };
             netNodes = [];
+            netLastSize = { w: 0, h: 0 };
             rebuildNetwork();
         }
 
@@ -1428,7 +1500,7 @@
 
             if (netSelectedId === null) {
                 box.innerHTML = `
-                    <div style="background:#263238; padding:10px; border-radius:6px; border:1px solid #37474f;">
+                    <div style="display:flex; gap:20px; flex-wrap:wrap; background:#263238; padding:10px 14px; border-radius:6px; border:1px solid #37474f;">
                         <div>Aktive Knoten im Graph: <strong>${netNodes.length}</strong> Arten</div>
                         <div style="color:#81c784;">Grüne Gemeinschafts-Kanten: <strong>${posL}</strong></div>
                         <div style="color:#ef9a9a;">Rote Meidungs-Kanten: <strong>${negL}</strong></div>
@@ -1457,18 +1529,26 @@
             };
 
             box.innerHTML = `
-                <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid #37474f;">
-                    ${iconHtml(sp, 38)}
+                <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid #37474f;">
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        ${iconHtml(sp, 38)}
+                        <div>
+                            <div style="font-size:1.08em; font-weight:bold; color:#fff;">${escapeHtml(sp.name)}</div>
+                            <div style="font-size:0.8em; color:#90a4ae;">${sp.bins} Zeitfenster &bull; ${escapeHtml(sp.diel)}</div>
+                        </div>
+                    </div>
+                    <button class="co-btn" style="background:#5c6bc0; padding:7px 14px;" onclick="openSpeciesFocus(${sp.id})">🔍 Im Arten-Fokus öffnen &raquo;</button>
+                </div>
+                <div class="net-inspector-cols">
                     <div>
-                        <div style="font-size:1.08em; font-weight:bold; color:#fff;">${escapeHtml(sp.name)}</div>
-                        <div style="font-size:0.8em; color:#90a4ae;">${sp.bins} Zeitfenster &bull; ${escapeHtml(sp.diel)}</div>
+                        <div style="color:#81c784; font-weight:bold; margin-bottom:4px;">🟢 Gemeinsame Partner (${posP.length}):</div>
+                        <div>${posP.length ? posP.slice(0, 12).map(p => partnerItem(p, true)).join('') : '<span style="color:#78909c;">Keine signifikanten</span>'}</div>
+                    </div>
+                    <div>
+                        <div style="color:#ef9a9a; font-weight:bold; margin-bottom:4px;">🔴 Meidung / Getrennt (${negP.length}):</div>
+                        <div>${negP.length ? negP.slice(0, 10).map(p => partnerItem(p, false)).join('') : '<span style="color:#78909c;">Keine auffälligen Meidungen</span>'}</div>
                     </div>
                 </div>
-                <button class="co-btn" style="width:100%; background:#5c6bc0; margin-bottom:12px; padding:7px;" onclick="openSpeciesFocus(${sp.id})">🔍 Im Arten-Fokus öffnen &raquo;</button>
-                <div style="color:#81c784; font-weight:bold; margin-bottom:4px;">🟢 Gemeinsame Partner (${posP.length}):</div>
-                <div style="margin-bottom:12px;">${posP.length ? posP.slice(0, 12).map(p => partnerItem(p, true)).join('') : '<span style="color:#78909c;">Keine signifikanten</span>'}</div>
-                <div style="color:#ef9a9a; font-weight:bold; margin-bottom:4px;">🔴 Meidung / Getrennt (${negP.length}):</div>
-                <div>${negP.length ? negP.slice(0, 10).map(p => partnerItem(p, false)).join('') : '<span style="color:#78909c;">Keine auffälligen Meidungen</span>'}</div>
             `;
         }
 
@@ -1493,6 +1573,7 @@
             const stage = document.getElementById('network-stage');
             const W = stage.clientWidth || 800;
             const H = stage.clientHeight || 580;
+            syncNetworkStageBounds(W, H);
             const cx = W / 2, cy = H / 2;
 
             // Repulsion
@@ -1530,10 +1611,11 @@
                 b.vx -= fx; b.vy -= fy;
             });
 
-            // Center gravity & damping
+            // Center gravity, damping & stage boundary clamping
             netNodes.forEach(n => {
                 if (n === netDragNode) {
                     n.vx = 0; n.vy = 0;
+                    clampNetworkNode(n, W, H);
                     return;
                 }
                 n.vx += (cx - n.x) * 0.006;
@@ -1542,6 +1624,7 @@
                 n.vy *= 0.80;
                 n.x += Math.max(-12, Math.min(12, n.vx));
                 n.y += Math.max(-12, Math.min(12, n.vy));
+                clampNetworkNode(n, W, H);
             });
         }
 
@@ -1551,11 +1634,12 @@
             const dpr = window.devicePixelRatio || 1;
             const W = stage.clientWidth || 800;
             const H = stage.clientHeight || 580;
-            if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
-                canvas.width = W * dpr;
-                canvas.height = H * dpr;
-                canvas.style.width = W + 'px';
-                canvas.style.height = H + 'px';
+            syncNetworkStageBounds(W, H);
+            const targetW = Math.round(W * dpr);
+            const targetH = Math.round(H * dpr);
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+                canvas.width = targetW;
+                canvas.height = targetH;
             }
 
             const ctx = canvas.getContext('2d');
@@ -1707,15 +1791,21 @@
                 if (currentTab !== 'network') return;
                 if (netDragNode) {
                     netPan.moved = true;
+                    const stageW = stage.clientWidth || 800;
+                    const stageH = stage.clientHeight || 580;
                     const w = screenToWorld(e.clientX, e.clientY);
                     netDragNode.x = w.x;
                     netDragNode.y = w.y;
+                    clampNetworkNode(netDragNode, stageW, stageH);
                     return;
                 }
                 if (netPan.panning) {
                     netPan.moved = true;
+                    const stageW = stage.clientWidth || 800;
+                    const stageH = stage.clientHeight || 580;
                     netPan.x = e.clientX - netPan.startX;
                     netPan.y = e.clientY - netPan.startY;
+                    clampNetworkPan(stageW, stageH);
                     drawNetworkFrame();
                     return;
                 }
@@ -1773,8 +1863,11 @@
 
             canvas.addEventListener('wheel', e => {
                 e.preventDefault();
+                const stageW = stage.clientWidth || 800;
+                const stageH = stage.clientHeight || 580;
                 const factor = e.deltaY < 0 ? 1.12 : 0.89;
-                netPan.zoom = Math.max(0.4, Math.min(3.0, netPan.zoom * factor));
+                netPan.zoom = Math.max(0.5, Math.min(3.0, netPan.zoom * factor));
+                clampNetworkPan(stageW, stageH);
                 drawNetworkFrame();
             }, { passive: false });
         })();
@@ -1839,8 +1932,8 @@
 
             const canvas = document.getElementById('matrix-canvas');
             const dpr = window.devicePixelRatio || 1;
-            canvas.width = W * dpr;
-            canvas.height = H * dpr;
+            canvas.width = Math.round(W * dpr);
+            canvas.height = Math.round(H * dpr);
             canvas.style.width = W + 'px';
             canvas.style.height = H + 'px';
 
@@ -2087,10 +2180,12 @@
             const dpr = window.devicePixelRatio || 1;
             const W = stage.clientWidth || 800;
             const H = stage.clientHeight || 290;
-            canvas.width = W * dpr;
-            canvas.height = H * dpr;
-            canvas.style.width = W + 'px';
-            canvas.style.height = H + 'px';
+            const targetW = Math.round(W * dpr);
+            const targetH = Math.round(H * dpr);
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+                canvas.width = targetW;
+                canvas.height = targetH;
+            }
 
             const ctx = canvas.getContext('2d');
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

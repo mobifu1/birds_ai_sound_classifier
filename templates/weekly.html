@@ -35,6 +35,41 @@
         a.jumper-btn:hover {
             background: #455a64;
         }
+
+        .segmented-control {
+            display: inline-flex;
+            background-color: #37474f;
+            border-radius: 20px;
+            overflow: hidden;
+            border: 1px solid #546e7a;
+            margin-left: 10px;
+        }
+
+        .segmented-control a {
+            padding: 8px 16px;
+            cursor: pointer;
+            color: #aaa;
+            font-weight: bold;
+            font-size: 0.9em;
+            text-decoration: none;
+            transition: all 0.2s;
+            user-select: none;
+            border-right: 1px solid #455a64;
+        }
+
+        .segmented-control a:last-child {
+            border-right: none;
+        }
+
+        .segmented-control a:hover {
+            background-color: #455a64;
+            color: #eceff1;
+        }
+
+        .segmented-control a.active {
+            background-color: #4CAF50;
+            color: white;
+        }
         
         .weekly-table {
             width: 100%;
@@ -160,20 +195,28 @@
                 <a href="/" class="button-link" style="background:#546e7a;">&laquo; Zurück zur Übersicht</a>
             </div>
         </div>
+        {% set tf = time_filter|default('all') %}
+        {% set tf_param = ('&time_filter=' ~ tf) if tf != 'all' else '' %}
         <div class="year-controls">
             {% if prev_year %}
-            <a href="/weekly?year={{ prev_year }}" class="jumper-btn">&laquo; {{ prev_year }}</a>
+            <a href="/weekly?year={{ prev_year }}{{ tf_param }}" class="jumper-btn">&laquo; {{ prev_year }}</a>
             {% endif %}
 
             <span style="font-size: 1.3em; font-weight: bold; color: #81d4fa;">{{ selected_year }}</span>
 
             {% if next_year %}
-            <a href="/weekly?year={{ next_year }}" class="jumper-btn">{{ next_year }} &raquo;</a>
+            <a href="/weekly?year={{ next_year }}{{ tf_param }}" class="jumper-btn">{{ next_year }} &raquo;</a>
             {% endif %}
 
             {% if not is_current_year %}
-            <a href="/weekly?year={{ current_year }}" class="jumper-btn" style="background: #e65100;">Aktuelles Jahr</a>
+            <a href="/weekly?year={{ current_year }}{{ tf_param }}" class="jumper-btn" style="background: #e65100;">Aktuelles Jahr</a>
             {% endif %}
+
+            <div class="segmented-control" role="group" aria-label="Tageszeit-Filter">
+                <a href="/weekly?year={{ selected_year }}" class="{% if tf == 'all' %}active{% endif %}" title="Alle Erkennungen anzeigen (Tag &amp; Nacht kumuliert)">Gesamt</a>
+                <a href="/weekly?year={{ selected_year }}&time_filter=day" class="{% if tf == 'day' %}active{% endif %}" title="Nur Tag-Erkennungen (Sonnenaufgang - 30 Min. bis Sonnenuntergang + 30 Min.)">☀️ Tag</a>
+                <a href="/weekly?year={{ selected_year }}&time_filter=night" class="{% if tf == 'night' %}active{% endif %}" title="Nur nächtliche Erkennungen (Sonnenuntergang + 30 Min. bis Sonnenaufgang - 30 Min.)">🌙 Nacht</a>
+            </div>
         </div>
 
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 15px; margin-bottom: 15px; flex-wrap: wrap; gap: 15px;">
@@ -191,7 +234,7 @@
 
         {% if weekly_chart %}
         <div style="margin-top: 30px; text-align: center;">
-            <h2 style="text-align: left; margin-bottom: 15px;">📊 Verlauf (Rufe, Arten & Konstanz)</h2>
+            <h2 style="text-align: left; margin-bottom: 15px;">📊 Verlauf (Rufe, Arten & Konstanz){% if tf == 'day' %} <span style="font-size: 0.75em; color: #ffb74d; font-weight: normal;">&ndash; nur Tag</span>{% elif tf == 'night' %} <span style="font-size: 0.75em; color: #90caf9; font-weight: normal;">&ndash; nur Nacht</span>{% endif %}</h2>
             <img src="data:image/png;base64,{{ weekly_chart }}" alt="Verlauf Rufe und Arten" title="Die grün-gestrichelte Linie zeigt die Arten-Konstanz zur Vorwoche (Jaccard-Index). Die Oberkante des Diagramms entspricht 100% Überschneidung." style="width: 100%; aspect-ratio: 100 / 30; object-fit: contain;">
         </div>
         {% endif %}

@@ -44,7 +44,7 @@ from birdnetlib import Recording
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V1.4.3"
+APP_VERSION = "V1.4.4-RC1"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -1900,30 +1900,97 @@ def generate_daily_heatmap_html(date_str):
 
     return html_table
 
-def generate_weekly_heatmap_html(year_str=None):
+_WEEKLY_SUN_WINDOW_CACHE = {}
+
+def _normalize_weekly_time_filter(time_filter):
+    tf = str(time_filter or 'all').strip().lower()
+    return tf if tf in ('all', 'day', 'night') else 'all'
+
+def _prepare_weekly_time_filter_sql(conn, year_str=None, time_filter='all'):
+    """Bereitet JOIN- und WHERE-Klauseln für die Wochenansicht (Gesamt / Tag / Nacht) vor.
+    Tag/Nacht-Definition analog zu index.html (Variante A):
+    - Nacht: ab Sonnenuntergang + 30 Min. bis Sonnenaufgang - 30 Min.
+    - Tag:   zwischen Sonnenaufgang - 30 Min. und Sonnenuntergang + 30 Min.
+    """
+    tf = _normalize_weekly_time_filter(time_filter)
     if year_str:
-        where_clause = "WHERE timestamp IS NOT NULL AND timestamp != '' AND timestamp LIKE ?"
+        where_clause = "WHERE d.timestamp IS NOT NULL AND d.timestamp != '' AND d.timestamp LIKE ?"
         params = (f"{year_str}%",)
     else:
-        where_clause = "WHERE timestamp IS NOT NULL AND timestamp != ''"
+        where_clause = "WHERE d.timestamp IS NOT NULL AND d.timestamp != ''"
         params = ()
 
-    query = f"""
-    SELECT 
-        CASE WHEN species = 'IGNORED_LOW_CONFIDENCE' THEN 'Unbekannt' ELSE species END as species,
-        strftime('%Y-', timestamp) || printf('%02d', CAST(strftime('%W', timestamp) AS INTEGER) + 1) as week_sort,
-        printf('%02d', CAST(strftime('%W', timestamp) AS INTEGER) + 1) || '<br><small style=''color:#aaa''>''' || substr(strftime('%Y', timestamp), 3, 2) || '</small>' as week_display,
-        COUNT(*) as counts
-    FROM detections
-    {where_clause}
-    GROUP BY species, week_sort, week_display
-    ORDER BY week_sort
-    """
-    
+    if tf == 'all':
+        return "", where_clause, "", params
+
+    settings = load_settings()
+    try:
+        lat = float(settings.get("gps_lat", -1.0))
+        lon = float(settings.get("gps_lon", -1.0))
+    except (ValueError, TypeError):
+        lat, lon = -1.0, -1.0
+    if lat == -1.0 or lon == -1.0:
+        lat, lon = 51.1, 10.45
+
+    coord_key = (round(lat, 4), round(lon, 4))
+    loc = LocationInfo(latitude=lat, longitude=lon)
+
+    cur = conn.cursor()
+    cur.execute(f"SELECT DISTINCT substr(d.timestamp, 1, 10) FROM detections d {where_clause}", params)
+    date_rows = [r[0] for r in cur.fetchall() if r and r[0] and len(r[0]) == 10]
+
+    wins = []
+    for d_str in date_rows:
+        cache_key = (coord_key, d_str)
+        cached = _WEEKLY_SUN_WINDOW_CACHE.get(cache_key)
+        if cached is None:
+            try:
+                dt_date = datetime.date.fromisoformat(d_str)
+                s_d = sun(loc.observer, date=dt_date)
+                sr_dt = s_d['sunrise'].astimezone() - datetime.timedelta(minutes=30)
+                ss_dt = s_d['sunset'].astimezone() + datetime.timedelta(minutes=30)
+                sr_str = sr_dt.strftime("%Y-%m-%d %H:%M:%S")
+                ss_str = ss_dt.strftime("%Y-%m-%d %H:%M:%S")
+            except Exception:
+                sr_str = f"{d_str} 05:30:00"
+                ss_str = f"{d_str} 21:30:00"
+            cached = (sr_str, ss_str)
+            _WEEKLY_SUN_WINDOW_CACHE[cache_key] = cached
+        wins.append((d_str, cached[0], cached[1]))
+
+    cur.execute("CREATE TEMP TABLE IF NOT EXISTS temp_weekly_sun_win (d TEXT PRIMARY KEY, sr TEXT, ss TEXT)")
+    cur.execute("DELETE FROM temp_weekly_sun_win")
+    if wins:
+        cur.executemany("INSERT INTO temp_weekly_sun_win VALUES (?, ?, ?)", wins)
+
+    join_clause = "JOIN temp_weekly_sun_win sw ON substr(d.timestamp, 1, 10) = sw.d"
+    if tf == 'day':
+        extra_where = "AND d.timestamp > sw.sr AND d.timestamp < sw.ss"
+    else:
+        extra_where = "AND (d.timestamp <= sw.sr OR d.timestamp >= sw.ss)"
+
+    return join_clause, where_clause, extra_where, params
+
+def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
+    tf = _normalize_weekly_time_filter(time_filter)
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
+        join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
+        query = f"""
+        SELECT 
+            CASE WHEN d.species = 'IGNORED_LOW_CONFIDENCE' THEN 'Unbekannt' ELSE d.species END as species,
+            strftime('%Y-', d.timestamp) || printf('%02d', CAST(strftime('%W', d.timestamp) AS INTEGER) + 1) as week_sort,
+            printf('%02d', CAST(strftime('%W', d.timestamp) AS INTEGER) + 1) || '<br><small style=''color:#aaa''>''' || substr(strftime('%Y', d.timestamp), 3, 2) || '</small>' as week_display,
+            COUNT(*) as counts
+        FROM detections d
+        {join_clause}
+        {where_clause}
+        {extra_where}
+        GROUP BY species, week_sort, week_display
+        ORDER BY week_sort
+        """
         grouped = pd.read_sql_query(query, conn, params=params)
-    except:
+    except Exception:
         grouped = pd.DataFrame()
     finally:
         conn.close()
@@ -2155,30 +2222,26 @@ def generate_weekly_heatmap_html(year_str=None):
 
     return html_table
 
-def create_weekly_total_chart(year_str):
-    if year_str:
-        where_clause = "WHERE timestamp IS NOT NULL AND timestamp != '' AND timestamp LIKE ?"
-        params = (f"{year_str}%",)
-    else:
-        where_clause = "WHERE timestamp IS NOT NULL AND timestamp != ''"
-        params = ()
-
-    query = f"""
-    SELECT 
-        CAST(strftime('%W', timestamp) AS INTEGER) + 1 as week_num,
-        COUNT(*) as counts,
-        COUNT(DISTINCT species) as unique_species,
-        GROUP_CONCAT(DISTINCT species) as species_list
-    FROM detections
-    {where_clause}
-    GROUP BY week_num
-    ORDER BY week_num
-    """
-    
+def create_weekly_total_chart(year_str, time_filter='all'):
+    tf = _normalize_weekly_time_filter(time_filter)
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
+        join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
+        query = f"""
+        SELECT 
+            CAST(strftime('%W', d.timestamp) AS INTEGER) + 1 as week_num,
+            COUNT(*) as counts,
+            COUNT(DISTINCT d.species) as unique_species,
+            GROUP_CONCAT(DISTINCT d.species) as species_list
+        FROM detections d
+        {join_clause}
+        {where_clause}
+        {extra_where}
+        GROUP BY week_num
+        ORDER BY week_num
+        """
         grouped = pd.read_sql_query(query, conn, params=params)
-    except:
+    except Exception:
         grouped = pd.DataFrame()
     finally:
         conn.close()
@@ -2219,7 +2282,12 @@ def create_weekly_total_chart(year_str):
             union = len(set_prev.union(set_curr))
             jaccard_indices[i] = intersection / union if union > 0 else np.nan
 
-    line1 = ax1.plot(weeks, counts, color='#e5c07b', linewidth=2, marker='o', markersize=4, label='Rufe (Gesamt)')
+    calls_label_map = {
+        'all': 'Rufe (Gesamt)',
+        'day': 'Rufe (Tag)',
+        'night': 'Rufe (Nacht)'
+    }
+    line1 = ax1.plot(weeks, counts, color='#e5c07b', linewidth=2, marker='o', markersize=4, label=calls_label_map.get(tf, 'Rufe (Gesamt)'))
     ax1.fill_between(weeks, counts, color='#e5c07b', alpha=0.1)
     
     ax1.set_xticks(weeks)
@@ -2268,13 +2336,14 @@ def weekly_page():
     import datetime
     today = datetime.date.today()
     year_str = request.args.get('year', str(today.year))
+    time_filter = _normalize_weekly_time_filter(request.args.get('time_filter', 'all'))
     try:
         year = int(year_str)
     except:
         year = today.year
         year_str = str(year)
 
-    weekly_chart = create_weekly_total_chart(year_str)
+    weekly_chart = create_weekly_total_chart(year_str, time_filter=time_filter)
     
     dictionary = get_bird_dictionary()
     sorted_dict = sorted(dictionary.items(), key=lambda x: x[1].lower() if isinstance(x[1], str) else str(x[1]).lower())
@@ -2291,7 +2360,7 @@ def weekly_page():
             barchart_max_calls = 3000
 
     return render_template('weekly.html', 
-        table_content=generate_weekly_heatmap_html(year_str),
+        table_content=generate_weekly_heatmap_html(year_str, time_filter=time_filter),
         weekly_chart=weekly_chart,
         selected_year=year,
         prev_year=year-1,
@@ -2300,7 +2369,8 @@ def weekly_page():
         current_year=today.year,
         dictionary=sorted_dict,
         barchart_is_auto=barchart_is_auto,
-        barchart_max_calls=barchart_max_calls
+        barchart_max_calls=barchart_max_calls,
+        time_filter=time_filter
     )
 
 def create_species_polar_chart(species, hourly_counts, time_mode='relative_sunrise'):
@@ -3339,7 +3409,14 @@ def serve_archive_spectrogram(filename):
         plt.close(fig)
         
         from flask import make_response
-        response = make_response(send_file(buf, mimetype='image/png'))
+        as_attachment = request.args.get('download') == '1'
+        dl_base = os.path.splitext(os.path.basename(file_path))[0]
+        response = make_response(send_file(
+            buf,
+            mimetype='image/png',
+            as_attachment=as_attachment,
+            download_name=f"{dl_base}_Spektrogramm.png"
+        ))
         trans = (ax.transScale + ax.transLimits).inverted()
         import json
         ymap = [round(float(trans.transform((0.5, yr))[1]), 1) for yr in np.linspace(0, 1, 101)]
@@ -3464,7 +3541,14 @@ def _generate_fourier_analysis_response(file_path, display_name):
     plt.close(fig)
 
     from flask import make_response
-    response = make_response(send_file(buf, mimetype='image/png'))
+    as_attachment = request.args.get('download') == '1'
+    dl_base = os.path.splitext(os.path.basename(file_path))[0]
+    response = make_response(send_file(
+        buf,
+        mimetype='image/png',
+        as_attachment=as_attachment,
+        download_name=f"{dl_base}_Fourieranalyse.png"
+    ))
     response.headers['X-Plot-Left'] = str(pos.x0)
     response.headers['X-Plot-Bottom'] = str(pos.y0)
     response.headers['X-Plot-Width'] = str(pos.width)
@@ -3688,7 +3772,14 @@ def serve_waiting_spectrogram(filename):
         plt.close(fig)
 
         from flask import make_response
-        response = make_response(send_file(buf, mimetype='image/png'))
+        as_attachment = request.args.get('download') == '1'
+        dl_base = os.path.splitext(os.path.basename(file_path))[0]
+        response = make_response(send_file(
+            buf,
+            mimetype='image/png',
+            as_attachment=as_attachment,
+            download_name=f"{dl_base}_Spektrogramm.png"
+        ))
         trans = (ax.transScale + ax.transLimits).inverted()
         ymap = [round(float(trans.transform((0.5, yr))[1]), 1) for yr in np.linspace(0, 1, 101)]
         response.headers['X-Plot-Left'] = str(pos.x0)
@@ -7369,28 +7460,25 @@ def api_recent_events():
 def export_weekly_csv():
     from flask import Response
     year_str = request.args.get('year')
-    if year_str:
-        where_clause = "WHERE timestamp IS NOT NULL AND timestamp != '' AND timestamp LIKE ?"
-        params = (f"{year_str}%",)
-    else:
-        where_clause = "WHERE timestamp IS NOT NULL AND timestamp != ''"
-        params = ()
+    tf = _normalize_weekly_time_filter(request.args.get('time_filter', 'all'))
 
-    query = f"""
-    SELECT 
-        CASE WHEN species = 'IGNORED_LOW_CONFIDENCE' THEN 'Unbekannt' ELSE species END as species,
-        printf('%02d', CAST(strftime('%W', timestamp) AS INTEGER) + 1) as week,
-        COUNT(*) as counts
-    FROM detections
-    {where_clause}
-    GROUP BY species, week
-    ORDER BY week
-    """
-    
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
+        join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
+        query = f"""
+        SELECT 
+            CASE WHEN d.species = 'IGNORED_LOW_CONFIDENCE' THEN 'Unbekannt' ELSE d.species END as species,
+            printf('%02d', CAST(strftime('%W', d.timestamp) AS INTEGER) + 1) as week,
+            COUNT(*) as counts
+        FROM detections d
+        {join_clause}
+        {where_clause}
+        {extra_where}
+        GROUP BY species, week
+        ORDER BY week
+        """
         grouped = pd.read_sql_query(query, conn, params=params)
-    except:
+    except Exception:
         grouped = pd.DataFrame()
     finally:
         conn.close()
@@ -7401,7 +7489,8 @@ def export_weekly_csv():
     pivot_counts = grouped.pivot(index='species', columns='week', values='counts').fillna(0).astype(int)
     csv_data = pivot_counts.to_csv(sep=';')
     
-    filename = f"weekly_export_{year_str if year_str else 'all'}.csv"
+    suffix = f"_{tf}" if tf in ('day', 'night') else ""
+    filename = f"weekly_export_{year_str if year_str else 'all'}{suffix}.csv"
     return Response(
         csv_data,
         mimetype="text/csv",

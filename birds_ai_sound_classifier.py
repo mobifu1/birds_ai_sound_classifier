@@ -44,7 +44,7 @@ from birdnetlib import Recording
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V1.4.4-RC1"
+APP_VERSION = "V1.4.4-RC2"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -1973,6 +1973,9 @@ def _prepare_weekly_time_filter_sql(conn, year_str=None, time_filter='all'):
 
 def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
     tf = _normalize_weekly_time_filter(time_filter)
+    bar_color_class = "barchart-day" if tf == "day" else ("barchart-night" if tf == "night" else "")
+    bar_class_attr = f"barchart-bar {bar_color_class}".strip()
+    legend_class_attr = f"barchart-legend-ramp {bar_color_class}".strip()
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
         join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
@@ -2204,17 +2207,17 @@ def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
                     step = min(step, 10)
                     step = max(step, 1)
                     height_pct = step * 10
-                    inner_html = f'<div class="data-cell-inner"><div class="barchart-bar" style="height: {height_pct}%;"></div></div>'
+                    inner_html = f'<div class="data-cell-inner"><div class="{bar_class_attr}" style="height: {height_pct}%;"></div></div>'
                     
                 html_table += f'<td title="{tooltip}" style="{style}">{inner_html}</td>'
             html_table += '</tr>'
         html_table += '</tbody></table></div>'
         
-        html_table += """
+        html_table += f"""
         <div class="legend-container" id="barchartLegend" style="display: flex; align-items: center;">
             <div class="legend-item" style="display: flex; align-items: center;">
                 <div style="border-left: 1px solid #fff; height: 16px; margin-right: 4px;"></div>
-                <div style="width: 40px; height: 16px; background-color: #90ee90; clip-path: polygon(0 50%, 100% 0, 100% 100%); margin-right: 8px;"></div>
+                <div class="{legend_class_attr}"></div>
                 <span>= selten bis oft</span>
             </div>
         </div>

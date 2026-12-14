@@ -353,7 +353,8 @@ def _cosine_distance_matrix(X, Y):
 def compute_audio_similarity(y_a_raw, sr_a, y_b_raw, sr_b):
     """
     Führt die 1:1-Ähnlichkeitsanalyse mittels Cosine Similarity (CS) und
-    Subsequence-DTW (mit Cosine Distance) auf Log-Mel-Spektrogrammen bei 48 kHz durch.
+    Subsequence-DTW (mit Cosine Distance) auf wurzelkomprimierten Amplituden-Mel-
+    Spektrogrammen samt Zeit-Ableitung (Delta-Mel) bei 48 kHz durch.
     """
     y_a = prepare_audio_for_similarity(y_a_raw, sr_a, SIMILARITY_SR)
     y_b = prepare_audio_for_similarity(y_b_raw, sr_b, SIMILARITY_SR)
@@ -371,33 +372,58 @@ def compute_audio_similarity(y_a_raw, sr_a, y_b_raw, sr_b):
     S_a_dB = librosa.power_to_db(S_a, ref=np.max)
     S_b_dB = librosa.power_to_db(S_b, ref=np.max)
 
-    # Nicht-negative normierte Energie-Merkmale [0, 1] für aussagekräftige Cosine-Metrik
-    feat_a = np.clip(S_a_dB + 80.0, 0.0, 80.0) / 80.0
-    feat_b = np.clip(S_b_dB + 80.0, 0.0, 80.0) / 80.0
+    # Wurzelkomprimiertes Amplituden-Mel-Spektrum ohne +80-dB-Grundsockel:
+    # Leises Rauschen liegt nahe 0 statt bei ~0,2, wodurch die Cosine-Metrik
+    # nicht durch einen positiven Gleichanteil künstlich auf >90 % gehoben wird.
+    max_sa = max(float(np.max(S_a)), 1e-12)
+    max_sb = max(float(np.max(S_b)), 1e-12)
+    feat_a = np.sqrt(np.maximum(S_a, 0.0) / max_sa)
+    feat_b = np.sqrt(np.maximum(S_b, 0.0) / max_sb)
 
-    # 1. Cosine Similarity auf zeitlich aggregierten Spektralvektoren (Mean + Std)
-    vec_a = np.concatenate([np.mean(feat_a, axis=1), np.std(feat_a, axis=1)])
-    vec_b = np.concatenate([np.mean(feat_b, axis=1), np.std(feat_b, axis=1)])
+    # Zeitliche Dynamik (Delta-Mel) zur Unterscheidung gehaltener Töne vs. scharfer Impulse
+    delta_a = np.diff(feat_a, axis=1, prepend=feat_a[:, :1])
+    delta_b = np.diff(feat_b, axis=1, prepend=feat_b[:, :1])
+
+    # 1. Cosine Similarity auf zeitlich aggregierten Spektral- & Dynamikvektoren
+    vec_a = np.concatenate([
+        np.mean(feat_a, axis=1), np.std(feat_a, axis=1), np.mean(np.abs(delta_a), axis=1)
+    ])
+    vec_b = np.concatenate([
+        np.mean(feat_b, axis=1), np.std(feat_b, axis=1), np.mean(np.abs(delta_b), axis=1)
+    ])
     denom = float(np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
     cos_sim = float(np.dot(vec_a, vec_b) / denom) if denom > 1e-12 else 0.0
     score_cs = float(np.clip(cos_sim * 100.0, 0.0, 100.0))
 
-    # 2. Subsequence-DTW mit Cosine Distance (kürzere Sequenz wird in längerer gesucht)
-    if feat_a.shape[1] <= feat_b.shape[1]:
-        C = _cosine_distance_matrix(feat_a, feat_b)
-        D, wp = librosa.sequence.dtw(C=C, subseq=True)
+    # 2. Subsequence-DTW auf [Amplituden-Mel; Delta-Mel] (kürzere Sequenz in längerer)
+    seq_a = np.vstack([feat_a, delta_a])
+    seq_b = np.vstack([feat_b, delta_b])
+    energy_a = np.linalg.norm(feat_a, axis=0)
+    energy_b = np.linalg.norm(feat_b, axis=0)
+
+    if seq_a.shape[1] <= seq_b.shape[1]:
+        C = _cosine_distance_matrix(seq_a, seq_b)
+        _D, wp = librosa.sequence.dtw(C=C, subseq=True)
         match_target = "B"
+        e_short, e_long = energy_a, energy_b
         j_start = int(wp[-1, 1])
         j_end = int(wp[0, 1])
     else:
-        C = _cosine_distance_matrix(feat_b, feat_a)
-        D, wp = librosa.sequence.dtw(C=C, subseq=True)
+        C = _cosine_distance_matrix(seq_b, seq_a)
+        _D, wp = librosa.sequence.dtw(C=C, subseq=True)
         match_target = "A"
+        e_short, e_long = energy_b, energy_a
         j_start = int(wp[-1, 1])
         j_end = int(wp[0, 1])
 
     path_dists = C[wp[:, 0], wp[:, 1]]
-    mean_dtw_dist = float(np.mean(path_dists)) if len(path_dists) > 0 else 1.0
+    if len(path_dists) > 0:
+        # Energiegewichtetes Mittel entlang des DTW-Pfads, damit Stille-Frames
+        # vor/nach einem kurzen Ruf das Ergebnis nicht künstlich anheben.
+        path_weights = np.maximum(e_short[wp[:, 0]], e_long[wp[:, 1]]) + 1e-6
+        mean_dtw_dist = float(np.sum(path_dists * path_weights) / np.sum(path_weights))
+    else:
+        mean_dtw_dist = 1.0
     score_dtw = float(np.clip((1.0 - mean_dtw_dist) * 100.0, 0.0, 100.0))
 
     # 3. Kombinierter Ähnlichkeitsindex (40 % CS + 60 % DTW)
@@ -1181,7 +1207,7 @@ class VogelAudioLaborApp:
             text=(
                 f"Aufnahme A: {label_a} ({res['dur_a']:.2f} s)   vs.   "
                 f"Aufnahme B: {label_b} ({res['dur_b']:.2f} s)   |   "
-                f"Basis: {res['sr'] // 1000} kHz · Mono · Normalisiert · Log-Mel (ohne Filter/Auswahl)"
+                f"Basis: {res['sr'] // 1000} kHz · Mono · Normalisiert · Amplituden-Mel & Delta (ohne Filter/Auswahl)"
             ),
             bg=self.BG_PANEL, fg=self.FG_MUTED, font=("Segoe UI", 9)
         ).pack(anchor="w", pady=(3, 0))

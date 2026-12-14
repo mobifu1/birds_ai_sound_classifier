@@ -282,6 +282,155 @@ def save_publication_exports(y_data, sr, base_filepath, display_name):
 
 
 # ==============================================================================
+# AKUSTISCHE ÄHNLICHKEITSANALYSE (COSINE SIMILARITY & SUBSEQUENCE-DTW)
+# ==============================================================================
+
+SIMILARITY_SR = 48000
+SIMILARITY_FMAX = 20000.0
+SIMILARITY_N_FFT = 2048
+SIMILARITY_HOP_LENGTH = 512
+SIMILARITY_N_MELS = 128
+
+SIMILARITY_SCALE = [
+    (95.0, "Sehr hohe Ähnlichkeit", "Nahezu identische Rufstruktur", "#4caf50"),
+    (85.0, "Hohe Ähnlichkeit", "Sehr gute Übereinstimmung", "#8bc34a"),
+    (70.0, "Mittlere Ähnlichkeit", "Deutliche Gemeinsamkeiten", "#ffeb3b"),
+    (50.0, "Geringe Ähnlichkeit", "Erhebliche Unterschiede", "#fb8c00"),
+    (0.0, "Sehr geringe Ähnlichkeit", "Keine überzeugende Übereinstimmung", "#e53935"),
+]
+
+
+def classify_similarity_score(score):
+    """Ordnet einen Ähnlichkeitsindex (0–100) der Bewertungsskala zu."""
+    for threshold, rating, interpretation, color in SIMILARITY_SCALE:
+        if score >= threshold:
+            return rating, interpretation, color
+    return SIMILARITY_SCALE[-1][1], SIMILARITY_SCALE[-1][2], SIMILARITY_SCALE[-1][3]
+
+
+def prepare_audio_for_similarity(y_data, orig_sr, target_sr=SIMILARITY_SR):
+    """
+    Vereinheitlicht Abtastrate (48 kHz), Kanäle (Mono) und Lautstärke (Peak-Normalisierung).
+    """
+    y = np.asarray(y_data, dtype=np.float32)
+    if y.ndim > 1:
+        y = np.mean(y, axis=1 if y.shape[1] < y.shape[0] else 0).astype(np.float32)
+
+    if int(orig_sr) != int(target_sr) and len(y) > 0:
+        y = librosa.resample(y, orig_sr=int(orig_sr), target_sr=int(target_sr)).astype(np.float32)
+
+    peak = float(np.max(np.abs(y))) if len(y) > 0 else 0.0
+    if peak > 1e-8:
+        y = (y / peak).astype(np.float32)
+
+    if len(y) < SIMILARITY_N_FFT:
+        y = np.pad(y, (0, SIMILARITY_N_FFT - len(y))).astype(np.float32)
+
+    return y
+
+
+def _cosine_distance_matrix(X, Y):
+    """
+    Berechnet die paarweise Cosine-Distanz-Matrix zwischen Spalten von X (D x Tx)
+    und Spalten von Y (D x Ty) ohne scikit-learn und sicher gegen Nullvektoren.
+    """
+    X_norm = np.linalg.norm(X, axis=0, keepdims=True)
+    Y_norm = np.linalg.norm(Y, axis=0, keepdims=True)
+    X_unit = np.divide(X, X_norm, out=np.zeros_like(X, dtype=np.float64), where=X_norm > 1e-12)
+    Y_unit = np.divide(Y, Y_norm, out=np.zeros_like(Y, dtype=np.float64), where=Y_norm > 1e-12)
+
+    sim = X_unit.T @ Y_unit
+    dist = np.clip(1.0 - sim, 0.0, 2.0)
+
+    # Wenn genau einer von beiden Vektoren stumm ist, maximale Distanz (1.0 bei >=0);
+    # wenn beide stumm sind, Distanz 0.0.
+    zero_x = (X_norm[0] <= 1e-12)[:, None]
+    zero_y = (Y_norm[0] <= 1e-12)[None, :]
+    dist = np.where(zero_x & zero_y, 0.0, np.where(zero_x ^ zero_y, 1.0, dist))
+    return dist
+
+
+def compute_audio_similarity(y_a_raw, sr_a, y_b_raw, sr_b):
+    """
+    Führt die 1:1-Ähnlichkeitsanalyse mittels Cosine Similarity (CS) und
+    Subsequence-DTW (mit Cosine Distance) auf Log-Mel-Spektrogrammen bei 48 kHz durch.
+    """
+    y_a = prepare_audio_for_similarity(y_a_raw, sr_a, SIMILARITY_SR)
+    y_b = prepare_audio_for_similarity(y_b_raw, sr_b, SIMILARITY_SR)
+
+    fmax = min(SIMILARITY_FMAX, SIMILARITY_SR / 2.0)
+    S_a = librosa.feature.melspectrogram(
+        y=y_a, sr=SIMILARITY_SR, n_fft=SIMILARITY_N_FFT,
+        hop_length=SIMILARITY_HOP_LENGTH, n_mels=SIMILARITY_N_MELS, fmax=fmax,
+    )
+    S_b = librosa.feature.melspectrogram(
+        y=y_b, sr=SIMILARITY_SR, n_fft=SIMILARITY_N_FFT,
+        hop_length=SIMILARITY_HOP_LENGTH, n_mels=SIMILARITY_N_MELS, fmax=fmax,
+    )
+
+    S_a_dB = librosa.power_to_db(S_a, ref=np.max)
+    S_b_dB = librosa.power_to_db(S_b, ref=np.max)
+
+    # Nicht-negative normierte Energie-Merkmale [0, 1] für aussagekräftige Cosine-Metrik
+    feat_a = np.clip(S_a_dB + 80.0, 0.0, 80.0) / 80.0
+    feat_b = np.clip(S_b_dB + 80.0, 0.0, 80.0) / 80.0
+
+    # 1. Cosine Similarity auf zeitlich aggregierten Spektralvektoren (Mean + Std)
+    vec_a = np.concatenate([np.mean(feat_a, axis=1), np.std(feat_a, axis=1)])
+    vec_b = np.concatenate([np.mean(feat_b, axis=1), np.std(feat_b, axis=1)])
+    denom = float(np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
+    cos_sim = float(np.dot(vec_a, vec_b) / denom) if denom > 1e-12 else 0.0
+    score_cs = float(np.clip(cos_sim * 100.0, 0.0, 100.0))
+
+    # 2. Subsequence-DTW mit Cosine Distance (kürzere Sequenz wird in längerer gesucht)
+    if feat_a.shape[1] <= feat_b.shape[1]:
+        C = _cosine_distance_matrix(feat_a, feat_b)
+        D, wp = librosa.sequence.dtw(C=C, subseq=True)
+        match_target = "B"
+        j_start = int(wp[-1, 1])
+        j_end = int(wp[0, 1])
+    else:
+        C = _cosine_distance_matrix(feat_b, feat_a)
+        D, wp = librosa.sequence.dtw(C=C, subseq=True)
+        match_target = "A"
+        j_start = int(wp[-1, 1])
+        j_end = int(wp[0, 1])
+
+    path_dists = C[wp[:, 0], wp[:, 1]]
+    mean_dtw_dist = float(np.mean(path_dists)) if len(path_dists) > 0 else 1.0
+    score_dtw = float(np.clip((1.0 - mean_dtw_dist) * 100.0, 0.0, 100.0))
+
+    # 3. Kombinierter Ähnlichkeitsindex (40 % CS + 60 % DTW)
+    score_total = float(np.clip(0.4 * score_cs + 0.6 * score_dtw, 0.0, 100.0))
+    rating, interpretation, color = classify_similarity_score(score_total)
+
+    frame_dt = float(SIMILARITY_HOP_LENGTH) / float(SIMILARITY_SR)
+    dur_a = len(y_a) / float(SIMILARITY_SR)
+    dur_b = len(y_b) / float(SIMILARITY_SR)
+    host_dur = dur_b if match_target == "B" else dur_a
+    match_t0 = max(0.0, min(host_dur, j_start * frame_dt))
+    match_t1 = max(match_t0, min(host_dur, (j_end + 1) * frame_dt))
+
+    return {
+        "score_cs": score_cs,
+        "score_dtw": score_dtw,
+        "score_total": score_total,
+        "rating": rating,
+        "interpretation": interpretation,
+        "color": color,
+        "match_target": match_target,
+        "match_t0": match_t0,
+        "match_t1": match_t1,
+        "dur_a": dur_a,
+        "dur_b": dur_b,
+        "S_a_dB": S_a_dB,
+        "S_b_dB": S_b_dB,
+        "sr": SIMILARITY_SR,
+        "fmax": fmax,
+    }
+
+
+# ==============================================================================
 # HAUPTANWENDUNG (GUI)
 # ==============================================================================
 
@@ -446,8 +595,12 @@ class VogelAudioLaborApp:
         self.vu_label = tk.Label(row1, text="0 %", bg=self.BG_PANEL, fg=self.FG_MUTED, width=6, anchor="w", font=("Consolas", 9))
         self.vu_label.pack(side="left")
 
-        # Rechts: Audiodatei öffnen (falls schon heruntergeladen)
+        # Rechts: Audiodatei öffnen & Ähnlichkeitsvergleich
         self._make_btn(row1, "📂 Audiodatei öffnen...", self._open_audio_file, bg="#546e7a").pack(side="right")
+        self.btn_similarity = self._make_btn(
+            row1, "🔍 Ähnlichkeit vergleichen...", self._open_similarity_comparison, bg="#7b1fa2"
+        )
+        self.btn_similarity.pack(side="right", padx=(0, 6))
 
         # Zeile 2: Die 3 Aufnahmemodi + Auto-Trigger-Parameter
         row2 = tk.Frame(top_panel, bg=self.BG_PANEL)
@@ -961,6 +1114,185 @@ class VogelAudioLaborApp:
         except Exception as e:
             messagebox.showerror("Fehler beim Laden", f"Audiodatei konnte nicht gelesen werden:\n{e}")
             self._set_status("Fehler beim Laden der Datei", self.ACCENT_RED)
+
+    def _open_similarity_comparison(self):
+        """Öffnet eine 2. Audiodatei und startet den 1:1-Ähnlichkeitsvergleich (CS + Subsequence-DTW)."""
+        if self.is_recording:
+            return
+        if self.raw_y is None or len(self.raw_y) == 0:
+            messagebox.showinfo(
+                "Keine Ausgangsaufnahme",
+                "Bitte zuerst eine Aufnahme erstellen oder eine erste Audiodatei öffnen."
+            )
+            return
+
+        filetypes = [
+            ("Audiodateien", "*.wav *.mp3 *.flac *.ogg *.m4a *.aac *.wma"),
+            ("Alle Dateien", "*.*"),
+        ]
+        path_b = filedialog.askopenfilename(title="2. Vergleichs-Audiodatei öffnen", filetypes=filetypes)
+        if not path_b:
+            return
+
+        self._stop_playback()
+        self.btn_similarity.configure(state="disabled")
+        self._set_status("Berechne Ähnlichkeitsanalyse (CS & Subsequence-DTW)...", self.ACCENT_CYAN)
+        self.root.update_idletasks()
+
+        y_a_copy = self.raw_y.copy()
+        sr_a = int(self.sr)
+        label_a = self.source_label
+        label_b = os.path.basename(path_b)
+
+        def _worker():
+            try:
+                if not self.librosa_ready.is_set():
+                    self.librosa_ready.wait(timeout=30)
+                if self.librosa_error:
+                    raise RuntimeError(self.librosa_error)
+                y_b, sr_b = librosa.load(path_b, sr=None, mono=True)
+                result = compute_audio_similarity(y_a_copy, sr_a, y_b.astype(np.float32), int(sr_b))
+                self.ui_queue.put(("similarity_done", (label_a, label_b, result)))
+            except Exception as e:
+                self.ui_queue.put(("similarity_error", str(e)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _show_similarity_window(self, label_a, label_b, res):
+        """Zeigt das separate Vergleichsfenster mit CS-, DTW- & Gesamtwert sowie Spektrogramm-Gegenüberstellung."""
+        win = tk.Toplevel(self.root)
+        win.title("Akustische Ähnlichkeitsanalyse (Cosine Similarity & Subsequence-DTW)")
+        win.geometry("1120x800")
+        win.minsize(880, 640)
+        win.configure(bg=self.BG_MAIN)
+
+        # 1. Kopfbereich mit Dateinamen & Vorverarbeitungshinweis
+        header = tk.Frame(win, bg=self.BG_PANEL, padx=14, pady=10, highlightbackground="#37474f", highlightthickness=1)
+        header.pack(fill="x", padx=10, pady=(10, 6))
+
+        tk.Label(
+            header,
+            text="🔍 Akustischer 1:1-Vergleich (Cosine Similarity & Subsequence-DTW)",
+            bg=self.BG_PANEL, fg=self.ACCENT_CYAN, font=("Segoe UI", 12, "bold")
+        ).pack(anchor="w")
+
+        tk.Label(
+            header,
+            text=(
+                f"Aufnahme A: {label_a} ({res['dur_a']:.2f} s)   vs.   "
+                f"Aufnahme B: {label_b} ({res['dur_b']:.2f} s)   |   "
+                f"Basis: {res['sr'] // 1000} kHz · Mono · Normalisiert · Log-Mel (ohne Filter/Auswahl)"
+            ),
+            bg=self.BG_PANEL, fg=self.FG_MUTED, font=("Segoe UI", 9)
+        ).pack(anchor="w", pady=(3, 0))
+
+        # 2. Drei Ergebnis-Karten (CS, DTW, Gesamt)
+        cards_frame = tk.Frame(win, bg=self.BG_MAIN)
+        cards_frame.pack(fill="x", padx=10, pady=(0, 6))
+
+        def _make_card(parent, title, value_str, subtitle, accent_color):
+            card = tk.Frame(parent, bg=self.BG_PANEL, padx=14, pady=10, highlightbackground=accent_color, highlightthickness=1)
+            card.pack(side="left", fill="both", expand=True, padx=4)
+            tk.Label(card, text=title, bg=self.BG_PANEL, fg=self.FG_MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            tk.Label(card, text=value_str, bg=self.BG_PANEL, fg=accent_color, font=("Segoe UI", 20, "bold")).pack(anchor="w", pady=(2, 2))
+            tk.Label(card, text=subtitle, bg=self.BG_PANEL, fg=self.FG_TEXT, font=("Segoe UI", 9)).pack(anchor="w")
+
+        _make_card(
+            cards_frame,
+            "Cosine Similarity (Gewicht 40 %)",
+            f"{res['score_cs']:.1f} / 100",
+            "Spektrale Gesamtähnlichkeit (Mean + Std)",
+            "#42a5f5",
+        )
+        _make_card(
+            cards_frame,
+            "Subsequence-DTW (Gewicht 60 %)",
+            f"{res['score_dtw']:.1f} / 100",
+            "Zeitlich ausgerichtete Rufstruktur (Cosine Distance)",
+            "#ab47bc",
+        )
+        _make_card(
+            cards_frame,
+            "Kombinierter Ähnlichkeitsindex",
+            f"{res['score_total']:.1f} / 100",
+            f"{res['rating']} – {res['interpretation']}",
+            res["color"],
+        )
+
+        # 3. Hinweis-Banner (keine Artbestimmungswahrscheinlichkeit) + DTW-Trefferbereich
+        info_bar = tk.Frame(win, bg=self.BG_PANEL, padx=12, pady=6, highlightbackground="#37474f", highlightthickness=1)
+        info_bar.pack(fill="x", padx=10, pady=(0, 6))
+
+        target_name = f"Aufnahme {res['match_target']} ({label_b if res['match_target'] == 'B' else label_a})"
+        tk.Label(
+            info_bar,
+            text=f"🎯 Bester Subsequence-DTW-Treffer in {target_name}: {res['match_t0']:.2f} s – {res['match_t1']:.2f} s",
+            bg=self.BG_PANEL, fg="#ffeb3b", font=("Segoe UI", 9, "bold")
+        ).pack(side="left")
+
+        tk.Label(
+            info_bar,
+            text="⚠ Rein akustische Ähnlichkeit – ausdrücklich keine Artbestimmungswahrscheinlichkeit!",
+            bg=self.BG_PANEL, fg="#ffab91", font=("Segoe UI", 9, "bold")
+        ).pack(side="right")
+
+        # 4. Gegenüberstellung der beiden Mel-Spektrogramme
+        plot_wrap = tk.Frame(win, bg=self.BG_MAIN)
+        plot_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+
+        fig = Figure(figsize=(10.5, 5.4), dpi=100, facecolor=self.BG_MAIN)
+        ax_a = fig.add_axes([0.075, 0.56, 0.84, 0.36])
+        cax_a = fig.add_axes([0.925, 0.56, 0.015, 0.36])
+        ax_b = fig.add_axes([0.075, 0.10, 0.84, 0.36])
+        cax_b = fig.add_axes([0.925, 0.10, 0.015, 0.36])
+
+        img_a = librosa_display.specshow(
+            res["S_a_dB"], x_axis="time", y_axis="mel",
+            sr=res["sr"], hop_length=SIMILARITY_HOP_LENGTH, fmax=res["fmax"], ax=ax_a
+        )
+        ax_a.set_xlim(0, max(0.01, res["dur_a"]))
+        ax_a.set_title(f"Aufnahme A: {label_a} ({res['dur_a']:.2f} s)", fontsize=10, fontweight="bold", color=self.ACCENT_CYAN)
+        ax_a.set_xlabel("")
+        ax_a.set_ylabel("Frequenz (Hz)")
+        self._style_dark_axes(ax_a)
+        cb_a = fig.colorbar(img_a, cax=cax_a, format="%+2.0f dB")
+        cb_a.ax.tick_params(colors=self.FG_TEXT, labelsize=8)
+
+        img_b = librosa_display.specshow(
+            res["S_b_dB"], x_axis="time", y_axis="mel",
+            sr=res["sr"], hop_length=SIMILARITY_HOP_LENGTH, fmax=res["fmax"], ax=ax_b
+        )
+        ax_b.set_xlim(0, max(0.01, res["dur_b"]))
+        ax_b.set_title(f"Aufnahme B: {label_b} ({res['dur_b']:.2f} s)", fontsize=10, fontweight="bold", color=self.ACCENT_CYAN)
+        ax_b.set_xlabel("Zeit (s)")
+        ax_b.set_ylabel("Frequenz (Hz)")
+        self._style_dark_axes(ax_b)
+        cb_b = fig.colorbar(img_b, cax=cax_b, format="%+2.0f dB")
+        cb_b.ax.tick_params(colors=self.FG_TEXT, labelsize=8)
+
+        # Hervorhebung der per Subsequence-DTW gefundenen besten Rufsequenz
+        ax_host = ax_b if res["match_target"] == "B" else ax_a
+        t0, t1 = res["match_t0"], res["match_t1"]
+        ax_host.axvspan(t0, t1, color="#00e676", alpha=0.20, zorder=4)
+        ax_host.axvline(t0, color="#00e676", linestyle="--", linewidth=1.6, zorder=5)
+        ax_host.axvline(t1, color="#00e676", linestyle="--", linewidth=1.6, zorder=5)
+        ax_host.text(
+            0.5 * (t0 + t1), res["fmax"] * 0.90,
+            f"DTW-Treffer ({t0:.2f}–{t1:.2f} s)",
+            color="#00e676", fontsize=8.5, fontweight="bold", ha="center", va="top",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="#12181b", edgecolor="#00e676", alpha=0.88),
+            zorder=6,
+        )
+
+        canvas = FigureCanvasTkAgg(fig, master=plot_wrap)
+        canvas.get_tk_widget().configure(bg=self.BG_MAIN, highlightthickness=0)
+        canvas.get_tk_widget().pack(fill="both", expand=True)
+        canvas.draw()
+
+        # 5. Fußzeile mit Schließen-Button
+        footer = tk.Frame(win, bg=self.BG_MAIN)
+        footer.pack(fill="x", padx=10, pady=(0, 10))
+        self._make_btn(footer, "Schließen", win.destroy, bg="#455a64").pack(side="right")
 
     def _load_new_audio(self, y_float, sr, label):
         self.raw_y = y_float
@@ -1559,6 +1891,18 @@ class VogelAudioLaborApp:
                     self._finish_recording_ui_reset()
                     self._set_status("Mikrofon-Fehler", self.ACCENT_RED)
                     messagebox.showerror("Mikrofon-Fehler", payload)
+                elif msg_type == "similarity_done":
+                    self.btn_similarity.configure(state="normal")
+                    label_a, label_b, res = payload
+                    self._set_status(
+                        f"Ähnlichkeitsanalyse fertig: {res['score_total']:.1f} / 100 ({res['rating']})",
+                        self.ACCENT_GREEN
+                    )
+                    self._show_similarity_window(label_a, label_b, res)
+                elif msg_type == "similarity_error":
+                    self.btn_similarity.configure(state="normal")
+                    self._set_status("Fehler bei Ähnlichkeitsanalyse", self.ACCENT_RED)
+                    messagebox.showerror("Fehler bei Ähnlichkeitsanalyse", payload)
         except queue.Empty:
             pass
         self.root.after(40, self._process_ui_queue)

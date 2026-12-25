@@ -269,7 +269,7 @@
                     {% endfor %}
                 </select>
             </div>
-            <div id="probLoadingMsg" style="display: none; color: #ff9800; margin-top: 10px;">Lade Wahrscheinlichkeiten für 52 Wochen...</div>
+            <div id="probLoadingMsg" style="display: none; color: #ff9800; margin-top: 10px;">Lade Wahrscheinlichkeiten für {{ num_weeks|default(52) }} Wochen...</div>
             <div class="chart-container" style="position: relative; height:300px; width:100%; display: none; margin-top: 20px;" id="probChartContainer">
                 <canvas id="probChartYearly"></canvas>
             </div>
@@ -519,7 +519,7 @@
                 fetch('/api/weekly_probability', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ species_key: speciesKey })
+                    body: JSON.stringify({ species_key: speciesKey, year: {{ selected_year }} })
                 })
                 .then(r => r.json())
                 .then(data => {

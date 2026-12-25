@@ -44,7 +44,7 @@ from birdnetlib import Recording
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V1.4.4-RC2"
+APP_VERSION = "V1.4.4-RC3"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -1901,21 +1901,66 @@ def generate_daily_heatmap_html(date_str):
     return html_table
 
 _WEEKLY_SUN_WINDOW_CACHE = {}
+_ISO_DATE_YW_CACHE = {}
+
+def _iso_weeks_in_year(iso_year):
+    """Gibt die exakte Anzahl der ISO-8601-Kalenderwochen (52 oder 53) eines Jahres zurück."""
+    return datetime.date(int(iso_year), 12, 28).isocalendar()[1]
+
+def _iso_year_sql_bounds(iso_year, include_prev_week=False):
+    """Liefert [start_date_iso, end_date_exclusive_iso) für alle Tage eines ISO-8601-Wochenjahres.
+    Mit include_prev_week=True wird zusätzlich die letzte ISO-KW des Vorjahres einbezogen (für KW-01-Jaccard).
+    """
+    y = int(iso_year)
+    num_w = _iso_weeks_in_year(y)
+    d_start = datetime.date.fromisocalendar(y, 1, 1)
+    if include_prev_week:
+        d_start = d_start - datetime.timedelta(days=7)
+    d_end_excl = datetime.date.fromisocalendar(y, num_w, 7) + datetime.timedelta(days=1)
+    return d_start.isoformat(), d_end_excl.isoformat()
+
+def _date_str_to_iso_yw(d_str):
+    """Wandelt 'YYYY-MM-DD' performant (gecached) in (iso_year, iso_week) nach ISO 8601 um."""
+    if not d_str or len(d_str) < 10:
+        return None
+    key = d_str[:10]
+    cached = _ISO_DATE_YW_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        iso = datetime.date.fromisoformat(key).isocalendar()
+        res = (int(iso[0]), int(iso[1]))
+        _ISO_DATE_YW_CACHE[key] = res
+        return res
+    except ValueError:
+        return None
+
+def _iso_week_date_range_str(iso_year, iso_week):
+    """Formatiert den Datumsbereich (Mo–So) einer ISO-KW, z. B. '28.12.2026 – 03.01.2027'."""
+    d_mon = datetime.date.fromisocalendar(int(iso_year), int(iso_week), 1)
+    d_sun = datetime.date.fromisocalendar(int(iso_year), int(iso_week), 7)
+    return f"{d_mon.strftime('%d.%m.%Y')} \u2013 {d_sun.strftime('%d.%m.%Y')}"
 
 def _normalize_weekly_time_filter(time_filter):
     tf = str(time_filter or 'all').strip().lower()
     return tf if tf in ('all', 'day', 'night') else 'all'
 
-def _prepare_weekly_time_filter_sql(conn, year_str=None, time_filter='all'):
-    """Bereitet JOIN- und WHERE-Klauseln für die Wochenansicht (Gesamt / Tag / Nacht) vor.
+def _prepare_weekly_time_filter_sql(conn, year_str=None, time_filter='all', include_prev_week=False):
+    """Bereitet JOIN- und WHERE-Klauseln für die Wochenansicht (Gesamt / Tag / Nacht) auf Basis
+    des ISO-8601-Wochenjahres vor.
     Tag/Nacht-Definition analog zu index.html (Variante A):
     - Nacht: ab Sonnenuntergang + 30 Min. bis Sonnenaufgang - 30 Min.
     - Tag:   zwischen Sonnenaufgang - 30 Min. und Sonnenuntergang + 30 Min.
     """
     tf = _normalize_weekly_time_filter(time_filter)
     if year_str:
-        where_clause = "WHERE d.timestamp IS NOT NULL AND d.timestamp != '' AND d.timestamp LIKE ?"
-        params = (f"{year_str}%",)
+        try:
+            start_iso, end_excl_iso = _iso_year_sql_bounds(int(year_str), include_prev_week=include_prev_week)
+            where_clause = "WHERE d.timestamp IS NOT NULL AND d.timestamp != '' AND d.timestamp >= ? AND d.timestamp < ?"
+            params = (start_iso, end_excl_iso)
+        except (ValueError, TypeError):
+            where_clause = "WHERE d.timestamp IS NOT NULL AND d.timestamp != '' AND d.timestamp LIKE ?"
+            params = (f"{year_str}%",)
     else:
         where_clause = "WHERE d.timestamp IS NOT NULL AND d.timestamp != ''"
         params = ()
@@ -1976,43 +2021,84 @@ def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
     bar_color_class = "barchart-day" if tf == "day" else ("barchart-night" if tf == "night" else "")
     bar_class_attr = f"barchart-bar {bar_color_class}".strip()
     legend_class_attr = f"barchart-legend-ramp {bar_color_class}".strip()
+
+    target_year_filter = None
+    if year_str:
+        try:
+            target_year_filter = int(year_str)
+        except (ValueError, TypeError):
+            target_year_filter = None
+
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
         join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
         query = f"""
         SELECT 
             CASE WHEN d.species = 'IGNORED_LOW_CONFIDENCE' THEN 'Unbekannt' ELSE d.species END as species,
-            strftime('%Y-', d.timestamp) || printf('%02d', CAST(strftime('%W', d.timestamp) AS INTEGER) + 1) as week_sort,
-            printf('%02d', CAST(strftime('%W', d.timestamp) AS INTEGER) + 1) || '<br><small style=''color:#aaa''>''' || substr(strftime('%Y', d.timestamp), 3, 2) || '</small>' as week_display,
+            substr(d.timestamp, 1, 10) as date_str,
             COUNT(*) as counts
         FROM detections d
         {join_clause}
         {where_clause}
         {extra_where}
-        GROUP BY species, week_sort, week_display
-        ORDER BY week_sort
+        GROUP BY species, date_str
         """
-        grouped = pd.read_sql_query(query, conn, params=params)
+        cur = conn.cursor()
+        cur.execute(query, params)
+        raw_rows = cur.fetchall()
     except Exception:
-        grouped = pd.DataFrame()
+        raw_rows = []
     finally:
         conn.close()
 
-    import datetime
+    agg_counts = {}
+    for sp_val, d_str, cnt_val in raw_rows:
+        yw = _date_str_to_iso_yw(d_str)
+        if yw is None:
+            continue
+        iso_y, iso_w = yw
+        if target_year_filter is not None and iso_y != target_year_filter:
+            continue
+        key = (sp_val, iso_y, iso_w)
+        agg_counts[key] = agg_counts.get(key, 0) + int(cnt_val)
+
+    if agg_counts:
+        records = []
+        for (sp_val, iso_y, iso_w), cnt_val in agg_counts.items():
+            short_iso_y = str(iso_y)[-2:]
+            records.append({
+                'species': sp_val,
+                'week_sort': f"{iso_y:04d}-{iso_w:02d}",
+                'week_display': f"{iso_w:02d}<br><small style='color:#aaa'>'{short_iso_y}</small>",
+                'counts': cnt_val
+            })
+        grouped = pd.DataFrame(records).sort_values('week_sort')
+    else:
+        grouped = pd.DataFrame()
+
     now = datetime.datetime.now()
-    current_year = int(year_str) if year_str else now.year
+    now_iso_y, now_iso_w, _ = now.date().isocalendar()
+    current_year = target_year_filter if target_year_filter is not None else now_iso_y
     short_y = str(current_year)[-2:]
-    all_weeks_display_empty = [f"{w:02d}<br><small style='color:#aaa'>'{short_y}</small>" for w in range(1, 53)]
+    num_weeks_current = _iso_weeks_in_year(current_year)
+    all_weeks_display_empty = [
+        (current_year, w, f"{w:02d}<br><small style='color:#aaa'>'{short_y}</small>")
+        for w in range(1, num_weeks_current + 1)
+    ]
     
-    current_week_str = f"{int(now.strftime('%W')) + 1:02d}<br><small style='color:#aaa'>'{str(now.year)[-2:]}</small>"
+    current_week_str = f"{now_iso_w:02d}<br><small style='color:#aaa'>'{str(now_iso_y)[-2:]}</small>"
+
+    def _format_th_tooltip(y_val, w_val, total_cnt):
+        return f"KW {w_val:02d}/{y_val} ({_iso_week_date_range_str(y_val, w_val)}) | Gesamtsumme: {total_cnt}"
 
     html_table = '<div class="table-responsive" style="margin-top:30px;"><table class="weekly-table">'
     html_table += '<thead><tr><th style="text-align:left;">Vogelarten (0)</th>'
-    for col in all_weeks_display_empty:
+    for y_col, w_col, col in all_weeks_display_empty:
+        th_title = _format_th_tooltip(y_col, w_col, 0)
         if col == current_week_str:
-            html_table += f'<th title="Gesamtsumme: 0" style="background-color: #81d4fa; color: black;">{col}</th>'
+            html_table += f'<th title="{th_title}" style="background-color: #81d4fa; color: black;">{col}</th>'
         else:
-            html_table += f'<th title="Gesamtsumme: 0">{col}</th>'
+            html_table += f'<th title="{th_title}">{col}</th>'
     html_table += '</tr></thead><tbody>'
     html_table += f'<tr><td colspan="{len(all_weeks_display_empty)+1}" style="text-align:center;">Keine Daten vorhanden.</td></tr>'
     html_table += '</tbody></table></div>'
@@ -2037,23 +2123,23 @@ def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
     if not grouped.empty:
         pivot_counts = grouped.pivot(index='species', columns='week_display', values='counts').fillna(0)
         
-        import datetime
-        current_year = int(year_str) if year_str else datetime.datetime.now().year
         years_to_show = {current_year}
         for ws in grouped['week_sort']:
             try:
                 years_to_show.add(int(ws.split('-')[0]))
-            except:
+            except Exception:
                 pass
         
         years_to_show = sorted(list(years_to_show))
         all_weeks_display = []
+        col_yw_map = {}
         for y in years_to_show:
             short_y = str(y)[-2:]
-            for w in range(1, 54):
+            num_weeks_y = _iso_weeks_in_year(y)
+            for w in range(1, num_weeks_y + 1):
                 disp = f"{w:02d}<br><small style='color:#aaa'>'{short_y}</small>"
-                if w < 53 or disp in pivot_counts.columns:
-                    all_weeks_display.append(disp)
+                all_weeks_display.append(disp)
+                col_yw_map[disp] = (y, w)
                     
         pivot_counts = pivot_counts.reindex(columns=all_weeks_display, fill_value=0)
         
@@ -2065,19 +2151,17 @@ def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
         pivot_pct = pivot_pct.sort_values('total_sort_idx', ascending=False)
         pivot_pct = pivot_pct.drop('total_sort_idx', axis=1)
 
-        import datetime
-        now = datetime.datetime.now()
-        current_week_str = f"{int(now.strftime('%W')) + 1:02d}<br><small style='color:#aaa'>'{str(now.year)[-2:]}</small>"
-
         num_species = len(pivot_pct)
         html_table = '<div class="table-responsive" style="margin-top:30px;"><table class="weekly-table">'
         html_table += f'<thead><tr><th style="text-align:left;">Vogelarten ({num_species})</th>'
         for col in pivot_pct.columns:
             total_in_week = int(week_totals[col])
+            yw_col = col_yw_map.get(col)
+            th_title = _format_th_tooltip(yw_col[0], yw_col[1], total_in_week) if yw_col else f"Gesamtsumme: {total_in_week}"
             if col == current_week_str:
-                html_table += f'<th title="Gesamtsumme: {total_in_week}" style="background-color: #81d4fa; color: black;">{col}</th>'
+                html_table += f'<th title="{th_title}" style="background-color: #81d4fa; color: black;">{col}</th>'
             else:
-                html_table += f'<th title="Gesamtsumme: {total_in_week}">{col}</th>'
+                html_table += f'<th title="{th_title}">{col}</th>'
         html_table += '</tr></thead><tbody>'
         
         import re
@@ -2146,7 +2230,8 @@ def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
                     w = int(w_match.group(1))
                     y = 2000 + int(w_match.group(2))
                     try:
-                        month = datetime.date.fromisocalendar(y, w, 1).month
+                        # Donnerstag (Tag 4) repräsentiert nach ISO 8601 den Mehrheitsmonat der KW
+                        month = datetime.date.fromisocalendar(y, w, 4).month
                     except (ValueError, AttributeError):
                         try:
                             month = datetime.datetime.strptime(f'{y}-W{w-1}-1', "%Y-W%W-%w").month
@@ -2227,25 +2312,37 @@ def generate_weekly_heatmap_html(year_str=None, time_filter='all'):
 
 def create_weekly_total_chart(year_str, time_filter='all'):
     tf = _normalize_weekly_time_filter(time_filter)
+    now_iso_y, now_iso_w, _ = datetime.date.today().isocalendar()
+    try:
+        target_year = int(year_str) if year_str else now_iso_y
+    except (ValueError, TypeError):
+        target_year = now_iso_y
+
+    num_weeks = _iso_weeks_in_year(target_year)
+    prev_year = target_year - 1
+    prev_last_week = _iso_weeks_in_year(prev_year)
+
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
-        join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
+        join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(
+            conn, str(target_year), tf, include_prev_week=True
+        )
         query = f"""
         SELECT 
-            CAST(strftime('%W', d.timestamp) AS INTEGER) + 1 as week_num,
-            COUNT(*) as counts,
-            COUNT(DISTINCT d.species) as unique_species,
-            GROUP_CONCAT(DISTINCT d.species) as species_list
+            d.species as species,
+            substr(d.timestamp, 1, 10) as date_str,
+            COUNT(*) as counts
         FROM detections d
         {join_clause}
         {where_clause}
         {extra_where}
-        GROUP BY week_num
-        ORDER BY week_num
+        GROUP BY d.species, date_str
         """
-        grouped = pd.read_sql_query(query, conn, params=params)
+        cur = conn.cursor()
+        cur.execute(query, params)
+        raw_rows = cur.fetchall()
     except Exception:
-        grouped = pd.DataFrame()
+        raw_rows = []
     finally:
         conn.close()
 
@@ -2255,30 +2352,49 @@ def create_weekly_total_chart(year_str, time_filter='all'):
     for spine in ax1.spines.values():
         spine.set_color('#444')
     
-    weeks = list(range(1, 54))
+    weeks = list(range(1, num_weeks + 1))
     week_labels = [f"KW{w:02d}" for w in weeks]
     
-    counts = [0] * 53
-    species_counts = [0] * 53
-    species_sets = [set() for _ in range(53)]
+    counts = [0] * num_weeks
+    species_sets = [set() for _ in range(num_weeks)]
+    prev_year_last_week_species = set()
     
-    if not grouped.empty:
-        for _, row in grouped.iterrows():
-            if pd.notna(row['week_num']):
-                try:
-                    w = int(row['week_num'])
-                    if 1 <= w <= 53:
-                        counts[w-1] = int(row['counts'])
-                        if 'unique_species' in row:
-                            species_counts[w-1] = int(row['unique_species'])
-                        if 'species_list' in row and row['species_list']:
-                            species_sets[w-1] = set(row['species_list'].split(','))
-                except:
-                    pass
+    for sp_val, d_str, cnt_val in raw_rows:
+        yw = _date_str_to_iso_yw(d_str)
+        if yw is None:
+            continue
+        iso_y, iso_w = yw
+        if iso_y == target_year and 1 <= iso_w <= num_weeks:
+            counts[iso_w - 1] += int(cnt_val)
+            if sp_val:
+                species_sets[iso_w - 1].add(sp_val)
+        elif iso_y == prev_year and iso_w == prev_last_week:
+            if sp_val:
+                prev_year_last_week_species.add(sp_val)
 
-    jaccard_indices = [np.nan] * 53
-    for i in range(1, 53):
-        set_prev = species_sets[i-1]
+    species_counts = [len(s) for s in species_sets]
+
+    # Zukünftige Wochen im laufenden/zukünftigen Jahr nicht als künstlichen 0-Absturz zeichnen
+    last_data_week = max((w for w in range(1, num_weeks + 1) if counts[w - 1] > 0), default=0)
+    if target_year < now_iso_y:
+        last_plot_week = num_weeks
+    elif target_year == now_iso_y:
+        last_plot_week = min(num_weeks, max(now_iso_w, last_data_week))
+    else:
+        last_plot_week = last_data_week
+
+    plot_counts = [float(counts[i]) if (i + 1) <= last_plot_week else np.nan for i in range(num_weeks)]
+    plot_species_counts = [float(species_counts[i]) if (i + 1) <= last_plot_week else np.nan for i in range(num_weeks)]
+
+    jaccard_indices = [np.nan] * num_weeks
+    if last_plot_week >= 1 and prev_year_last_week_species:
+        union_0 = len(prev_year_last_week_species.union(species_sets[0]))
+        jaccard_indices[0] = (
+            len(prev_year_last_week_species.intersection(species_sets[0])) / union_0
+            if union_0 > 0 else np.nan
+        )
+    for i in range(1, last_plot_week):
+        set_prev = species_sets[i - 1]
         set_curr = species_sets[i]
         if set_prev or set_curr:
             intersection = len(set_prev.intersection(set_curr))
@@ -2290,9 +2406,10 @@ def create_weekly_total_chart(year_str, time_filter='all'):
         'day': 'Rufe (Tag)',
         'night': 'Rufe (Nacht)'
     }
-    line1 = ax1.plot(weeks, counts, color='#e5c07b', linewidth=2, marker='o', markersize=4, label=calls_label_map.get(tf, 'Rufe (Gesamt)'))
-    ax1.fill_between(weeks, counts, color='#e5c07b', alpha=0.1)
+    line1 = ax1.plot(weeks, plot_counts, color='#e5c07b', linewidth=2, marker='o', markersize=4, label=calls_label_map.get(tf, 'Rufe (Gesamt)'))
+    ax1.fill_between(weeks, plot_counts, color='#e5c07b', alpha=0.1)
     
+    ax1.set_xlim(0.5, num_weeks + 0.5)
     ax1.set_xticks(weeks)
     ax1.set_xticklabels(week_labels, rotation=90, ha='center', color='white', fontsize=8)
     
@@ -2300,15 +2417,15 @@ def create_weekly_total_chart(year_str, time_filter='all'):
     ax1.yaxis.set_major_locator(MaxNLocator(integer=True))
     
     ax1.set_ylim(bottom=0)
-    if max(counts) == 0:
+    if max(counts, default=0) == 0:
         ax1.set_ylim(top=10)
     
     ax2 = ax1.twinx()
-    line2 = ax2.plot(weeks, species_counts, color='#56b6c2', linewidth=2, marker='s', markersize=4, label='Arten (Diversifikation)')
-    ax2.fill_between(weeks, species_counts, color='#56b6c2', alpha=0.1)
+    line2 = ax2.plot(weeks, plot_species_counts, color='#56b6c2', linewidth=2, marker='s', markersize=4, label='Arten (Diversifikation)')
+    ax2.fill_between(weeks, plot_species_counts, color='#56b6c2', alpha=0.1)
     ax2.yaxis.set_major_locator(MaxNLocator(integer=True))
     ax2.set_ylim(bottom=0)
-    if max(species_counts) == 0:
+    if max(species_counts, default=0) == 0:
         ax2.set_ylim(top=10)
     ax2.tick_params(colors='white')
     for spine in ax2.spines.values():
@@ -2338,14 +2455,16 @@ def create_weekly_total_chart(year_str, time_filter='all'):
 def weekly_page():
     import datetime
     today = datetime.date.today()
-    year_str = request.args.get('year', str(today.year))
+    current_iso_year = today.isocalendar()[0]
+    year_str = request.args.get('year', str(current_iso_year))
     time_filter = _normalize_weekly_time_filter(request.args.get('time_filter', 'all'))
     try:
         year = int(year_str)
-    except:
-        year = today.year
+    except Exception:
+        year = current_iso_year
         year_str = str(year)
 
+    num_weeks = _iso_weeks_in_year(year)
     weekly_chart = create_weekly_total_chart(year_str, time_filter=time_filter)
     
     dictionary = get_bird_dictionary()
@@ -2366,10 +2485,11 @@ def weekly_page():
         table_content=generate_weekly_heatmap_html(year_str, time_filter=time_filter),
         weekly_chart=weekly_chart,
         selected_year=year,
+        num_weeks=num_weeks,
         prev_year=year-1,
         next_year=year+1,
-        is_current_year=(year == today.year),
-        current_year=today.year,
+        is_current_year=(year == current_iso_year),
+        current_year=current_iso_year,
         dictionary=sorted_dict,
         barchart_is_auto=barchart_is_auto,
         barchart_max_calls=barchart_max_calls,
@@ -2935,12 +3055,25 @@ def intersection_page():
 
 @app.route('/api/intersection_data')
 def api_intersection_data():
-    year = request.args.get('year', str(datetime.datetime.now().year))
+    default_iso_year = str(datetime.date.today().isocalendar()[0])
+    year = request.args.get('year', default_iso_year)
     division = request.args.get('division', 'quarter')
+    try:
+        year_int = int(year)
+    except (ValueError, TypeError):
+        year_int = datetime.date.today().isocalendar()[0]
+        year = str(year_int)
     
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT species, timestamp FROM detections WHERE strftime('%Y', timestamp) = ?", (year,))
+    if division == 'week':
+        start_iso, end_excl_iso = _iso_year_sql_bounds(year_int)
+        c.execute(
+            "SELECT species, timestamp FROM detections WHERE timestamp IS NOT NULL AND timestamp >= ? AND timestamp < ?",
+            (start_iso, end_excl_iso)
+        )
+    else:
+        c.execute("SELECT species, timestamp FROM detections WHERE strftime('%Y', timestamp) = ?", (year,))
     rows = c.fetchall()
     conn.close()
     
@@ -2971,7 +3104,9 @@ def api_intersection_data():
             months = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
             bucket = months[ts.month - 1]
         elif division == 'week':
-            bucket = f"KW {ts.isocalendar()[1]}"
+            iso_y, iso_w, _ = ts.isocalendar()
+            if iso_y == year_int:
+                bucket = f"KW {iso_w}"
             
         if bucket:
             species_in_bucket[bucket].add(species)
@@ -2986,7 +3121,7 @@ def api_intersection_data():
     elif division == 'tertial': expected_order = ["T1", "T2", "T3"]
     elif division == 'quarter': expected_order = ["Q1", "Q2", "Q3", "Q4"]
     elif division == 'month': expected_order = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
-    elif division == 'week': expected_order = [f"KW {w}" for w in range(1, 54)]
+    elif division == 'week': expected_order = [f"KW {w}" for w in range(1, _iso_weeks_in_year(year_int) + 1)]
     
     # Only keep buckets that have data, keeping their chronological order
     chronological_buckets = [b for b in expected_order if b in species_in_bucket]
@@ -4024,18 +4159,18 @@ def yearly_page():
     """, (f"{year_str}%",))
     first_last_rows = c.fetchall()
 
-    # Query weekly counts per species for the Zeitmaschine view
+    # Query weekly counts per species for the Zeitmaschine view (ISO-8601-Wochenjahr)
+    tm_start_iso, tm_end_excl_iso = _iso_year_sql_bounds(year)
     c.execute("""
         SELECT
             species,
-            CAST(strftime('%W', timestamp) AS INTEGER) + 1 AS cw,
+            substr(timestamp, 1, 10) AS d_str,
             COUNT(*) AS c
         FROM detections
-        WHERE timestamp IS NOT NULL AND timestamp != '' AND timestamp LIKE ?
-        GROUP BY species, cw
-        ORDER BY cw ASC
-    """, (f"{year_str}%",))
-    weekly_rows = c.fetchall()
+        WHERE timestamp IS NOT NULL AND timestamp != '' AND timestamp >= ? AND timestamp < ?
+        GROUP BY species, d_str
+    """, (tm_start_iso, tm_end_excl_iso))
+    weekly_date_rows = c.fetchall()
     conn.close()
 
     total = sum([r[1] for r in rows])
@@ -4150,15 +4285,16 @@ def yearly_page():
                 species_status_map[str(trans).strip()] = st
             species_status_map[eng] = st
 
-    max_week = 52
+    max_week = _iso_weeks_in_year(year)
     active_weeks = []
     species_weekly_map = {}
-    for sp_name, cw_val, cnt_val in weekly_rows:
-        if cw_val is None:
+    for sp_name, d_str, cnt_val in weekly_date_rows:
+        yw = _date_str_to_iso_yw(d_str)
+        if yw is None:
             continue
-        cw_int = max(1, min(53, int(cw_val)))
-        if cw_int == 53:
-            max_week = 53
+        iso_y, cw_int = yw
+        if iso_y != year or not (1 <= cw_int <= max_week):
+            continue
         if cnt_val and cnt_val > 0:
             active_weeks.append(cw_int)
         if sp_name not in species_weekly_map:
@@ -7465,31 +7601,59 @@ def export_weekly_csv():
     year_str = request.args.get('year')
     tf = _normalize_weekly_time_filter(request.args.get('time_filter', 'all'))
 
+    target_year_filter = None
+    if year_str:
+        try:
+            target_year_filter = int(year_str)
+        except (ValueError, TypeError):
+            target_year_filter = None
+
     conn = sqlite3.connect(DB_FILE, timeout=10)
     try:
         join_clause, where_clause, extra_where, params = _prepare_weekly_time_filter_sql(conn, year_str, tf)
         query = f"""
         SELECT 
             CASE WHEN d.species = 'IGNORED_LOW_CONFIDENCE' THEN 'Unbekannt' ELSE d.species END as species,
-            printf('%02d', CAST(strftime('%W', d.timestamp) AS INTEGER) + 1) as week,
+            substr(d.timestamp, 1, 10) as date_str,
             COUNT(*) as counts
         FROM detections d
         {join_clause}
         {where_clause}
         {extra_where}
-        GROUP BY species, week
-        ORDER BY week
+        GROUP BY species, date_str
         """
-        grouped = pd.read_sql_query(query, conn, params=params)
+        cur = conn.cursor()
+        cur.execute(query, params)
+        raw_rows = cur.fetchall()
     except Exception:
-        grouped = pd.DataFrame()
+        raw_rows = []
     finally:
         conn.close()
 
-    if grouped.empty:
+    agg_counts = {}
+    for sp_val, d_str, cnt_val in raw_rows:
+        yw = _date_str_to_iso_yw(d_str)
+        if yw is None:
+            continue
+        iso_y, iso_w = yw
+        if target_year_filter is not None and iso_y != target_year_filter:
+            continue
+        col_label = f"{iso_w:02d}" if target_year_filter is not None else f"{iso_y:04d}-KW{iso_w:02d}"
+        key = (sp_val, col_label)
+        agg_counts[key] = agg_counts.get(key, 0) + int(cnt_val)
+
+    if not agg_counts:
         return "Keine Daten vorhanden für dieses Jahr.", 404
 
+    grouped = pd.DataFrame([
+        {'species': sp_val, 'week': col_label, 'counts': cnt_val}
+        for (sp_val, col_label), cnt_val in agg_counts.items()
+    ]).sort_values('week')
+
     pivot_counts = grouped.pivot(index='species', columns='week', values='counts').fillna(0).astype(int)
+    if target_year_filter is not None:
+        all_cols = [f"{w:02d}" for w in range(1, _iso_weeks_in_year(target_year_filter) + 1)]
+        pivot_counts = pivot_counts.reindex(columns=all_cols, fill_value=0).astype(int)
     csv_data = pivot_counts.to_csv(sep=';')
     
     suffix = f"_{tf}" if tf in ('day', 'night') else ""
@@ -7590,7 +7754,12 @@ def weekly_probability_route():
         if len(parts) >= 2:
             sci_name_target = parts[0]
             
-        current_year = datetime.datetime.now().year
+        req_year = data.get('year') if isinstance(data, dict) else None
+        try:
+            current_year = int(req_year) if req_year is not None else datetime.date.today().isocalendar()[0]
+        except (ValueError, TypeError):
+            current_year = datetime.date.today().isocalendar()[0]
+        num_weeks = _iso_weeks_in_year(current_year)
         
         weekly_probs = []
         weekly_thresholds = []
@@ -7626,7 +7795,7 @@ def weekly_probability_route():
         
         weekly_lowering = []
         with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
-            for week in range(1, 53):
+            for week in range(1, num_weeks + 1):
                 # Calculate a date in the given week (Monday)
                 d = datetime.date.fromisocalendar(current_year, week, 1)
                 
@@ -7679,7 +7848,7 @@ def weekly_probability_route():
             "ind_occt_val": ind_occt_val
         }
         
-        return jsonify({'success': True, 'weeks': list(range(1, 53)), 'probabilities': weekly_probs, 'thresholds': weekly_thresholds, 'settings_info': settings_info, 'lowering_values': weekly_lowering})
+        return jsonify({'success': True, 'weeks': list(range(1, num_weeks + 1)), 'probabilities': weekly_probs, 'thresholds': weekly_thresholds, 'settings_info': settings_info, 'lowering_values': weekly_lowering})
     except Exception as e:
         return jsonify({'success': False, 'msg': str(e)})
 
@@ -7714,9 +7883,9 @@ def api_probability_check():
         with open(DICTIONARY_FILE, 'r', encoding='utf-8') as f:
             dictionary = json.load(f)
             
-        current_year = datetime.datetime.now().year
-        # Echte Anzahl Kalenderwochen des laufenden Jahres (ISO 8601, z. B. 53 für 2026)
-        num_weeks = datetime.date(current_year, 12, 28).isocalendar()[1]
+        current_year = datetime.date.today().isocalendar()[0]
+        # Echte Anzahl Kalenderwochen des laufenden ISO-Wochenjahres (ISO 8601, z. B. 53 für 2026)
+        num_weeks = _iso_weeks_in_year(current_year)
         
         auto_season_lowering_active = bool(local_settings.get("auto_season_lowering", False))
         global_occt_raw = local_settings.get("occurrence_threshold")

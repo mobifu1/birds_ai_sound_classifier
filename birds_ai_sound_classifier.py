@@ -44,7 +44,7 @@ from birdnetlib import Recording
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V1.4.4"
+APP_VERSION = "V1.4.5-RC1"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -262,6 +262,12 @@ def load_settings():
             if "birdweather_query_station_type" not in data:
                 data["birdweather_query_station_type"] = "all"
                 changed = True
+            if "radar_snr_max_distance" not in data:
+                data["radar_snr_max_distance"] = 1.9
+                changed = True
+            if "radar_distance_species" not in data:
+                data["radar_distance_species"] = ""
+                changed = True
             if changed:
                 try:
                     with open(SETTINGS_FILE, 'w', encoding='utf-8') as fw:
@@ -275,7 +281,9 @@ def load_settings():
         "auto_app_update": True,
         "birdweather_regions": normalize_birdweather_regions(None),
         "birdweather_query_period": "1_day",
-        "birdweather_query_station_type": "all"
+        "birdweather_query_station_type": "all",
+        "radar_snr_max_distance": 1.9,
+        "radar_distance_species": ""
     }
 
 def get_effective_occurrence_threshold():
@@ -5470,7 +5478,19 @@ def api_save_settings():
     save_setting("radar_max_birds", data.get("radar_max_birds", 10))
     save_setting("radar_time_range", data.get("radar_time_range", 24))
     save_setting("radar_snr_max", data.get("radar_snr_max", 20.0))
+    raw_ref_dist = data.get("radar_snr_max_distance", 1.9)
+    try:
+        if isinstance(raw_ref_dist, str):
+            raw_ref_dist = raw_ref_dist.replace(",", ".").strip()
+        ref_dist_val = float(raw_ref_dist)
+        if not math.isfinite(ref_dist_val) or ref_dist_val <= 0:
+            ref_dist_val = 1.9
+    except (ValueError, TypeError):
+        ref_dist_val = 1.9
+    save_setting("radar_snr_max_distance", ref_dist_val)
     save_setting("radar_snr_min", data.get("radar_snr_min", 5.0))
+    if "radar_distance_species" in data:
+        save_setting("radar_distance_species", str(data.get("radar_distance_species", "")).strip())
     raw_barchart_max = data.get("barchart_max_calls_weekly", 3000)
     if isinstance(raw_barchart_max, str) and raw_barchart_max.strip().lower() == "auto":
         save_setting("barchart_max_calls_weekly", "auto")
@@ -6078,6 +6098,19 @@ def send_pushover_message(app_token, user_key, message, title=None):
         update_log(f"Fehler beim Senden der Pushover-Nachricht: {e}")
 
 pushover_last_sent = {}
+
+def calculate_distance(snr, max_snr, reference_distance):
+    try:
+        snr_val = float(snr)
+        max_snr_val = float(max_snr)
+        ref_dist_val = float(reference_distance)
+        if not math.isfinite(ref_dist_val) or ref_dist_val <= 0:
+            ref_dist_val = 1.9
+        exponent = (max_snr_val - snr_val) / 20.0
+        dist = ref_dist_val * (10.0 ** exponent)
+        return dist if math.isfinite(dist) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 def check_species_match(species, rules_str, is_new_species=False):
     if not rules_str:
@@ -7296,9 +7329,31 @@ def api_top_species():
     s = load_settings()
     max_birds = int(s.get("radar_max_birds", 10))
     radar_time_range = int(s.get("radar_time_range", 24))
+    try:
+        radar_snr_max = float(s.get("radar_snr_max", 20.0))
+    except (ValueError, TypeError):
+        radar_snr_max = 20.0
+    try:
+        radar_snr_max_distance = float(s.get("radar_snr_max_distance", 1.9))
+        if not math.isfinite(radar_snr_max_distance) or radar_snr_max_distance <= 0:
+            radar_snr_max_distance = 1.9
+    except (ValueError, TypeError):
+        radar_snr_max_distance = 1.9
+    radar_distance_species = str(s.get("radar_distance_species", "")).strip()
     
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
+    c.execute("""
+        SELECT species
+        FROM detections
+        GROUP BY species
+        HAVING date(MIN(timestamp)) = date('now', 'localtime')
+        ORDER BY MIN(timestamp) DESC
+    """)
+    new_today_rows = c.fetchall()
+    new_record_species = new_today_rows[0][0] if new_today_rows else None
+    new_species_today_set = {row[0] for row in new_today_rows}
+
     query = f"""
         SELECT d1.species, COUNT(*) as count,
                (SELECT snr FROM detections d2 WHERE d2.species = d1.species ORDER BY timestamp DESC LIMIT 1) as snr,
@@ -7362,13 +7417,23 @@ def api_top_species():
             except:
                 geo_prob_val = 0.0
 
+        est_dist = None
+        if radar_distance_species:
+            is_sp_new_today = r[0] in new_species_today_set
+            dist_match, _ = check_species_match(r[0], radar_distance_species, is_sp_new_today)
+            if dist_match:
+                calc_d = calculate_distance(float(snr_val), radar_snr_max, radar_snr_max_distance)
+                if calc_d is not None and math.isfinite(calc_d):
+                    est_dist = round(calc_d, 2)
+
         top_data.append({
             "species": r[0], 
             "count": r[1], 
             "snr": float(snr_val),
             "confidence": float(conf_val),
             "timestamp": r[4],
-            "geo_prob": float(geo_prob_val)
+            "geo_prob": float(geo_prob_val),
+            "estimated_distance": est_dist
         })
 
     
@@ -7396,17 +7461,6 @@ def api_top_species():
     last_hour_count = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM detections WHERE timestamp >= datetime('now', '-24 hours', 'localtime')")
     last_24h_count = c.fetchone()[0]
-    
-    c.execute("""
-        SELECT species
-        FROM detections
-        GROUP BY species
-        HAVING date(MIN(timestamp)) = date('now', 'localtime')
-        ORDER BY MIN(timestamp) DESC
-        LIMIT 1
-    """)
-    new_record = c.fetchone()
-    new_record_species = new_record[0] if new_record else None
     
     c.execute("SELECT COUNT(*) FROM detections WHERE date(timestamp) = date('now', 'localtime')")
     today_total_count = c.fetchone()[0]

@@ -87,6 +87,33 @@
         .bird-node.playing-audio .bird-audio-badge {
             display: flex;
         }
+        .bird-distance-badge {
+            position: absolute;
+            top: -5px;
+            right: calc(100% - 20px);
+            background: rgba(15, 20, 24, 0.92);
+            color: #c8e6c9;
+            padding: 1.5px 6px;
+            border-radius: 999px;
+            font-size: 0.66rem;
+            font-weight: 600;
+            font-family: 'Inter', sans-serif;
+            line-height: 1.25;
+            white-space: nowrap;
+            border: 1px solid #4CAF50;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.65);
+            pointer-events: none;
+            z-index: 26;
+        }
+        .latest-node .bird-distance-badge {
+            border-color: #03a9f4;
+            color: #b3e5fc;
+            box-shadow: 0 2px 6px rgba(3, 169, 244, 0.45);
+        }
+        .bird-node.playing-audio .bird-distance-badge {
+            border-color: #ffc107;
+            color: #ffe082;
+        }
         .bird-tooltip {
             position: absolute;
             top: -34px;
@@ -652,11 +679,27 @@
                 let confStr = det.confidence !== undefined ? Math.round(det.confidence * 100) + '%' : '--%';
                 let snrStr = det.snr !== undefined ? det.snr.toFixed(1) + 'dB' : '--dB';
                 let geoStr = det.geo_prob !== undefined ? Math.round(det.geo_prob * 100) + '%' : '--%';
+
+                let distBadgeStr = '';
+                let distTooltipPart = '';
+                if (det.estimated_distance !== undefined && det.estimated_distance !== null && !isNaN(det.estimated_distance)) {
+                    const distVal = Number(det.estimated_distance);
+                    if (distVal < 10) {
+                        const decStr = distVal.toFixed(1).replace('.', ',');
+                        distBadgeStr = `~${decStr}m`;
+                        distTooltipPart = ` | ~${decStr} m`;
+                    } else {
+                        const intStr = Math.round(distVal).toString();
+                        distBadgeStr = `~${intStr}m`;
+                        distTooltipPart = ` | ~${intStr} m`;
+                    }
+                }
                 
-                const infoText = `(T: ${timeStr} | K: ${confStr} | P: ${geoStr} | SNR: ${snrStr})`;
+                const infoText = `(T: ${timeStr} | K: ${confStr} | P: ${geoStr} | SNR: ${snrStr}${distTooltipPart})`;
 
                 node.innerHTML = `
                     <div class="bird-tooltip">${infoText}</div>
+                    ${distBadgeStr ? `<div class="bird-distance-badge">${distBadgeStr}</div>` : ''}
                     <div class="bird-audio-badge">🔊</div>
                     ${isUnknown 
                         ? `<div style="width: 52px; height: 52px; border-radius: 50%; background: #333; display: flex; align-items: center; justify-content: center; font-size: 1.8rem; font-weight: bold; color: #ffb74d; pointer-events: none;">?</div>`

@@ -283,8 +283,18 @@
         </div>
 
         <div class="row">
+            <label>Radar Max SNR Entfernung (m):<br><small>Referenzentfernung in Metern beim konfigurierten Radar Max SNR (z.B. 60 dB = 1.9 m, Standard: 1.9).</small></label>
+            <input type="number" id="radar_snr_max_distance" value="{{ s.get('radar_snr_max_distance', 1.9) }}" step="0.1" min="0.1">
+        </div>
+
+        <div class="row">
             <label>Radar Min SNR (dB):<br><small>Ab welchem SNR soll ein Vogel ganz am Rand angezeigt werden?</small></label>
             <input type="number" id="radar_snr_min" value="{{ s.get('radar_snr_min', 5.0) }}" step="0.5" min="0">
+        </div>
+
+        <div class="row">
+            <label>Entfernungsschätzung für folgende Vogelarten:<br><small>"Neu" zeigt die geschätzte Entfernung für neue Arten in der Datenbank | "Alle" zeigt die Entfernung bei allen Vogelarten | "Eichelhäher, Buntspecht" oder "Specht" für alle Spechtarten | "-Specht" Ein vorangestelltes Minus schließt diese Arten aus | "*Gans" Ein vorangestellter Stern gruppiert diese Arten | kommaseparierte Kombinationen sind ebenfalls möglich</small></label>
+            <input type="text" id="radar_distance_species" value="{{ s.get('radar_distance_species', '') }}" placeholder="z.B. Alle oder Kranich, *Gans, -Haussperling">
         </div>
 
         <div class="row">
@@ -1419,7 +1429,13 @@
                 radar_max_birds: parseInt(document.getElementById('radar_max_birds').value),
                 radar_time_range: parseInt(document.getElementById('radar_time_range').value),
                 radar_snr_max: parseFloat(document.getElementById('radar_snr_max').value),
+                radar_snr_max_distance: (function() {
+                    const raw = document.getElementById('radar_snr_max_distance').value.replace(',', '.').trim();
+                    const p = parseFloat(raw);
+                    return (isNaN(p) || p <= 0) ? 1.9 : p;
+                })(),
                 radar_snr_min: parseFloat(document.getElementById('radar_snr_min').value),
+                radar_distance_species: document.getElementById('radar_distance_species').value.trim(),
                 barchart_max_calls_weekly: (function() {
                     const v = document.getElementById('barchart_max_calls_weekly').value.trim();
                     if (v.toLowerCase() === 'auto') return 'auto';

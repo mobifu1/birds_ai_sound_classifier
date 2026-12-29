@@ -687,11 +687,11 @@
                     if (distVal < 10) {
                         const decStr = distVal.toFixed(1).replace('.', ',');
                         distBadgeStr = `~${decStr}m`;
-                        distTooltipPart = ` | ~${decStr} m`;
+                        distTooltipPart = ` | E: ~${decStr}m`;
                     } else {
                         const intStr = Math.round(distVal).toString();
                         distBadgeStr = `~${intStr}m`;
-                        distTooltipPart = ` | ~${intStr} m`;
+                        distTooltipPart = ` | E: ~${intStr}m`;
                     }
                 }
                 

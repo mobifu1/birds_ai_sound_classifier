@@ -132,7 +132,7 @@
         <div class="section">
             <h2>KI Modell</h2>
             <div class="row">
-                <label>Aktuelles BirdNET Modell: <strong>V2.4</strong></label>
+                <label>Aktuelles BirdNET Modell: <strong>V3.0.0 (Global 12K)</strong></label>
                 <button type="button" class="btn btn-blue" onclick="checkModelUpdate()" id="btn-check-update" style="width: auto; margin-top: 10px;">Auf neuere Version prüfen</button>
                 <div id="model-update-result" style="margin-top: 15px; display: none; padding: 10px; border-radius: 5px;"></div>
             </div>
@@ -1325,7 +1325,7 @@
                     } else {
                         if (data.is_newer) {
                             resDiv.style.background = '#f57c00';
-                            resDiv.innerHTML = `<strong>Neue Version verfügbar!</strong> (Aktuell: ${data.current_version}, Neu: ${data.latest_version})<br><br><a href="${data.download_url}" target="_blank" style="color: #fff; text-decoration: underline; font-weight: bold;">Hier klicken um zur Download-Seite zu gelangen</a><br><small style="margin-top: 5px; display: block;">Bitte lade die neuen Modell-Dateien (Labels.txt und .tflite) herunter und ersetze sie im "model" Ordner.</small>`;
+                            resDiv.innerHTML = `<strong>Neue Version verfügbar!</strong> (Aktuell: ${data.current_version}, Neu: ${data.latest_version})<br><br><a href="${data.download_url}" target="_blank" style="color: #fff; text-decoration: underline; font-weight: bold;">Hier klicken um zur Download-Seite zu gelangen</a><br><small style="margin-top: 5px; display: block;">Bitte lade die neuen Modell-Dateien (Labels.csv und .tflite) herunter und ersetze sie im "model" Ordner.</small>`;
                         } else {
                             resDiv.style.background = '#4CAF50';
                             resDiv.innerHTML = `Dein Modell ist auf dem neuesten Stand! (Aktuell: ${data.current_version})`;
@@ -1706,6 +1706,7 @@
         });
 
         let allBirdLabels = [];
+        let allBirdLabelsDe = {};
         
         function openBirdSearchModal() {
             document.getElementById('birdSearchModal').style.display = 'flex';
@@ -1716,7 +1717,7 @@
                 .then(r => r.json())
                 .then(data => {
                     if (data.labels) {
-                        allBirdLabels = data.labels;
+                        allBirdLabels = data.labels; allBirdLabelsDe = data.labels_de || {};
                         filterBirdLabels();
                         document.getElementById('birdSearchInput').focus();
                     } else {
@@ -1738,11 +1739,11 @@
             const resultsContainer = document.getElementById('birdSearchResults');
             
             if (!query) {
-                resultsContainer.innerHTML = '<div style="padding: 10px; color: #aaa;">Bitte geben Sie einen Suchbegriff ein.</div>';
+                resultsContainer.innerHTML = '<div style="padding: 10px; color: #aaa;">Bitte geben Sie einen Suchbegriff ein (Englisch, Deutsch oder Wissenschaftlich).</div>';
                 return;
             }
             
-            const filtered = allBirdLabels.filter(label => label.toLowerCase().includes(query));
+            const filtered = allBirdLabels.filter(label => label.toLowerCase().includes(query) || (allBirdLabelsDe[label] && allBirdLabelsDe[label].toLowerCase().includes(query)));
             
             if (filtered.length === 0) {
                 resultsContainer.innerHTML = '<div style="padding: 10px; color: #aaa;">Keine Treffer.</div>';
@@ -1755,11 +1756,13 @@
                 const parts = label.split('_');
                 const commonName = parts.length > 1 ? parts[1] : label;
                 const scientificName = parts.length > 1 ? parts[0] : '';
+                const deName = allBirdLabelsDe[label] || '';
+                const deBadge = deName ? ` <span style="font-size: 0.85em; color: #81c784;">– ${deName}</span>` : '';
                 
                 const safeCommonName = commonName.replace(/'/g, "\\'").replace(/"/g, '&quot;');
                 
                 return `<div style="padding: 10px; border-bottom: 1px solid #333; cursor: pointer; transition: background 0.2s;" onmouseover="this.style.background='#3a3a3a'" onmouseout="this.style.background=''" onclick="copyToClipboardAndFeedback('${safeCommonName}', this)">
-                    <strong>${commonName}</strong> <span style="font-size: 0.85em; color: #888;">(${scientificName})</span>
+                    <strong>${commonName}</strong>${deBadge} <span style="font-size: 0.85em; color: #888;">(${scientificName})</span>
                 </div>`;
             }).join('');
         }

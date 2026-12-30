@@ -11,6 +11,7 @@ from astral.sun import sun
 import pyaudio
 import wave
 import json
+import csv
 import logging
 import traceback
 from collections import deque
@@ -31,21 +32,19 @@ from waitress import serve
 import librosa
 import librosa.display
 
-# BirdNET Imports
-import birdnetlib.analyzer
-# Lokale Modell- und Label-Pfade konfigurieren
-local_model_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model")
-birdnetlib.analyzer.MODEL_PATH = os.path.join(local_model_dir, "BirdNET_GLOBAL_6K_V2.4_Model_FP32.tflite")
-birdnetlib.analyzer.LABEL_PATH = os.path.join(local_model_dir, "BirdNET_GLOBAL_6K_V2.4_Labels.txt")
-
-from birdnetlib.analyzer import Analyzer
-from birdnetlib import Recording
+# BirdNET V3.0.0 Modell-Konfiguration
+LOCAL_MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model")
+BIRDNET_V3_MODEL_PATH = os.path.join(LOCAL_MODEL_DIR, "BirdNET+_V3.0_Global_12K_FP32.tflite")
+BIRDNET_V3_LABELS_PATH = os.path.join(LOCAL_MODEL_DIR, "BirdNET+_V3.0_Global_12K_Labels.csv")
+BIRDNET_MODEL_VERSION = "V3.0.0"
+BIRDNET_MODEL_RATE = 32000  # BirdNET V3.0.0 Inferenz-Abtastrate (32 kHz)
+BIRDWEATHER_ALGORITHM = "3p0"
 
 # Startzeit für Laufzeiterfassung speichern
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V1.4.5"
+APP_VERSION = "V2.0.0-RC1"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -162,24 +161,111 @@ DEFAULT_BIRD_TRANSLATIONS = {
     # Lerchen
     "Eurasian Skylark": "Feldlerche", "Wood Lark": "Heckenlerche",
     
-    # Würger
-    "Red-backed Shrike": "Neuntöter"
+    # Würger & BirdNET V3.0 Taxonomie-Ergänzungen
+    "Red-backed Shrike": "Neuntöter",
+    "Eurasian Chaffinch": "Buchfink", "Common Blackbird": "Amsel", "Western Barn Owl": "Schleiereule",
+    "Western House Martin": "Mehlschwalbe", "Western Jackdaw": "Dohle", "Eurasian Goshawk": "Habicht",
+    "Common Wood Pigeon": "Ringeltaube", "Eurasian Collared Dove": "Türkentaube", "Common Kestrel": "Turmfalke",
+    "Common Hoopoe": "Wiedehopf", "Common Pheasant": "Jagdfasan", "Rock Dove": "Felsentaube",
+    "European Turtle Dove": "Turteltaube", "Western Cattle Egret": "Kuhreiher", "Sand Martin": "Uferschwalbe",
+    "Redpoll": "Birkenzeisig"
 }
+
+# Bidirektionales Taxonomie-Mapping zwischen BirdNET V2.4 (Clements) und BirdNET V3.0 (AviList)
+V24_TO_V30_EN_MAP = {
+    "Arctic Loon": "Black-throated Loon",
+    "Bank Swallow": "Sand Martin",
+    "Barn Owl": "Western Barn Owl",
+    "Black-bellied Plover": "Grey Plover",
+    "Black-crowned Night-Heron": "Black-crowned Night Heron",
+    "Brant": "Brant Goose",
+    "Cattle Egret": "Western Cattle Egret",
+    "Common Chaffinch": "Eurasian Chaffinch",
+    "Common Grasshopper-Warbler": "Common Grasshopper Warbler",
+    "Common House-Martin": "Western House Martin",
+    "Common Raven": "Northern Raven",
+    "Common Redpoll": "Redpoll",
+    "Common Reed-Bunting": "Common Reed Bunting",
+    "Common Wood-Pigeon": "Common Wood Pigeon",
+    "Eared Grebe": "Black-necked Grebe",
+    "Eurasian Blackbird": "Common Blackbird",
+    "Eurasian Collared-Dove": "Eurasian Collared Dove",
+    "Eurasian Crag-Martin": "Eurasian Crag Martin",
+    "Eurasian Green Woodpecker": "European Green Woodpecker",
+    "Eurasian Hoopoe": "Common Hoopoe",
+    "Eurasian Jackdaw": "Western Jackdaw",
+    "Eurasian Kestrel": "Common Kestrel",
+    "Eurasian Linnet": "Common Linnet",
+    "Eurasian Marsh-Harrier": "Western Marsh Harrier",
+    "Eurasian Moorhen": "Common Moorhen",
+    "Eurasian Nightjar": "European Nightjar",
+    "Eurasian Nutcracker": "Northern Nutcracker",
+    "Eurasian Penduline-Tit": "Eurasian Penduline Tit",
+    "Eurasian Pygmy-Owl": "Eurasian Pygmy Owl",
+    "Eurasian Reed Warbler": "Common Reed Warbler",
+    "Eurasian Scops-Owl": "Eurasian Scops Owl",
+    "European Golden-Plover": "European Golden Plover",
+    "European Honey-buzzard": "European Honey Buzzard",
+    "European Starling": "Common Starling",
+    "European Storm-Petrel": "European Storm Petrel",
+    "European Turtle-Dove": "European Turtle Dove",
+    "Gray Heron": "Grey Heron",
+    "Gray Partridge": "Grey Partridge",
+    "Gray Wagtail": "Grey Wagtail",
+    "Gray-headed Woodpecker": "Grey-headed Woodpecker",
+    "Graylag Goose": "Greylag Goose",
+    "Great Bittern": "Eurasian Bittern",
+    "Great Gray Shrike": "Great Grey Shrike",
+    "Greater Whitethroat": "Common Whitethroat",
+    "Herring Gull": "European Herring Gull",
+    "Leach's Storm-Petrel": "Leach's Storm Petrel",
+    "Northern Goshawk": "Eurasian Goshawk",
+    "Reed Bunting": "Common Reed Bunting",
+    "Ring-necked Pheasant": "Common Pheasant",
+    "Rock Pigeon": "Rock Dove",
+    "Rock Pipit": "European Rock Pipit",
+    "Rough-legged Hawk": "Rough-legged Buzzard",
+    "Rufous-tailed Rock-Thrush": "Common Rock Thrush",
+    "Taiga Bean-Goose": "Taiga Bean Goose",
+    "Tundra Bean-Goose": "Tundra Bean Goose",
+    "Whimbrel": "Eurasian Whimbrel",
+    "Wood Lark": "Woodlark",
+    "Yellow-billed Chough": "Alpine Chough"
+}
+V30_TO_V24_EN_MAP = {v: k for k, v in V24_TO_V30_EN_MAP.items() if k != "Common Reed-Bunting"}
+
+V24_TO_V30_SCI_MAP = {
+    "Apus melba": "Tachymarptis melba",
+    "Emberiza melanocephala": "Melophus melanocephalus",
+    "Bubulcus ibis": "Ardea ibis",
+    "Charadrius morinellus": "Eudromias morinellus",
+    "Corvus monedula": "Coloeus monedula",
+    "Troglodytes troglodytes": "Nannus troglodytes",
+    "Ixobrychus minutus": "Botaurus minutus",
+    "Charadrius dubius": "Thinornis dubius",
+    "Accipiter gentilis": "Astur gentilis",
+    "Emberiza schoeniclus": "Schoeniclus schoeniclus"
+}
+V30_TO_V24_SCI_MAP = {v: k for k, v in V24_TO_V30_SCI_MAP.items()}
+
+def canonicalize_v3_eng_name(name):
+    s = str(name or "").strip()
+    return V24_TO_V30_EN_MAP.get(s, s)
 
 def load_dictionary():
     if os.path.exists(DICTIONARY_FILE):
         try:
-            with open(DICTIONARY_FILE, 'r') as f:
+            with open(DICTIONARY_FILE, 'r', encoding='utf-8') as f:
                 return json.load(f)
-        except:
+        except Exception:
             pass
     return DEFAULT_BIRD_TRANSLATIONS
 
 def save_dictionary(dict_data):
     try:
-        with open(DICTIONARY_FILE, 'w') as f:
-            json.dump(dict_data, f)
-    except:
+        with open(DICTIONARY_FILE, 'w', encoding='utf-8') as f:
+            json.dump(dict_data, f, ensure_ascii=True)
+    except Exception:
         pass
 
 def get_bird_dictionary():
@@ -188,10 +274,426 @@ def get_bird_dictionary():
     for k, v in raw_dict.items():
         if isinstance(v, dict):
             trans = v.get("translation", "")
-            flat_dict[k] = trans if str(trans).strip() != "" else k
+            val = trans if str(trans).strip() != "" else k
         else:
-            flat_dict[k] = v if str(v).strip() != "" else k
+            val = v if str(v).strip() != "" else k
+        flat_dict[k] = val
+        canon_k = canonicalize_v3_eng_name(k)
+        if canon_k not in flat_dict:
+            flat_dict[canon_k] = val
     return flat_dict
+
+def lookup_dict_entry(eng_species, full_bird_dict):
+    """Sucht einen Eintrag im Wörterbuch (unterstützt V3.0-Keys sowie Legacy-V2.4-Synonyme)."""
+    if not full_bird_dict or not eng_species:
+        return None, None
+    if eng_species in full_bird_dict:
+        val = full_bird_dict[eng_species]
+        return eng_species, (val if isinstance(val, dict) else {"translation": str(val)})
+    canon = canonicalize_v3_eng_name(eng_species)
+    if canon in full_bird_dict:
+        val = full_bird_dict[canon]
+        return canon, (val if isinstance(val, dict) else {"translation": str(val)})
+    legacy = V30_TO_V24_EN_MAP.get(eng_species)
+    if legacy and legacy in full_bird_dict:
+        val = full_bird_dict[legacy]
+        return legacy, (val if isinstance(val, dict) else {"translation": str(val)})
+    return None, None
+
+# --- BIRDNET V3.0.0 LABEL-KATALOG, GEOMODEL-ADAPTER & TFLITE-ANALYZER ---
+_v3_catalog_cache = None
+_v3_catalog_lock = threading.Lock()
+_geo_adapter_instance = None
+_geo_adapter_lock = threading.Lock()
+
+def _ensure_keras_home_accessible():
+    """Verhindert PermissionError beim Import von TensorFlow, falls ~/.keras nicht lesbar ist."""
+    if "KERAS_HOME" in os.environ:
+        return
+    keras_cfg = os.path.join(os.path.expanduser("~"), ".keras", "keras.json")
+    try:
+        if os.path.exists(keras_cfg):
+            with open(keras_cfg, "r", encoding="utf-8"):
+                pass
+    except PermissionError:
+        import tempfile
+        os.environ["KERAS_HOME"] = tempfile.gettempdir()
+    except Exception:
+        pass
+
+def _create_tflite_interpreter(model_path, num_threads=4):
+    """Erstellt einen TFLite-/LiteRT-Interpreter für BirdNET V3.0.0."""
+    try:
+        from ai_edge_litert.interpreter import Interpreter as LiteRTInterpreter
+        return LiteRTInterpreter(model_path=model_path, num_threads=num_threads)
+    except ImportError:
+        pass
+    try:
+        from tflite_runtime.interpreter import Interpreter as TFLiteRuntimeInterpreter
+        return TFLiteRuntimeInterpreter(model_path=model_path, num_threads=num_threads)
+    except ImportError:
+        pass
+    _ensure_keras_home_accessible()
+    import warnings
+    import tensorflow as tf
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return tf.lite.Interpreter(model_path=model_path, num_threads=num_threads)
+
+def _find_v3_labels_csv_path():
+    if os.path.exists(BIRDNET_V3_LABELS_PATH):
+        return BIRDNET_V3_LABELS_PATH
+    if os.path.exists(LOCAL_MODEL_DIR):
+        for fname in sorted(os.listdir(LOCAL_MODEL_DIR)):
+            if fname.lower().endswith("labels.csv"):
+                return os.path.join(LOCAL_MODEL_DIR, fname)
+    return BIRDNET_V3_LABELS_PATH
+
+def _find_v3_model_tflite_path():
+    if os.path.exists(BIRDNET_V3_MODEL_PATH):
+        return BIRDNET_V3_MODEL_PATH
+    if os.path.exists(LOCAL_MODEL_DIR):
+        for fname in sorted(os.listdir(LOCAL_MODEL_DIR)):
+            if fname.lower().endswith(".tflite") and "geomodel" not in fname.lower() and "mdata" not in fname.lower():
+                return os.path.join(LOCAL_MODEL_DIR, fname)
+    return BIRDNET_V3_MODEL_PATH
+
+def load_v3_aves_catalog():
+    """Lädt und cached BirdNET+_V3.0_Global_12K_Labels.csv (gefiltert auf taxon_group == 'Aves')."""
+    global _v3_catalog_cache
+    if _v3_catalog_cache is not None:
+        return _v3_catalog_cache
+    with _v3_catalog_lock:
+        if _v3_catalog_cache is not None:
+            return _v3_catalog_cache
+
+        csv_path = _find_v3_labels_csv_path()
+        if not os.path.exists(csv_path):
+            raise FileNotFoundError(f"BirdNET V3.0 Label-Datei nicht gefunden: {csv_path}")
+
+        raw_rows = []
+        max_ix = -1
+        with open(csv_path, "r", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                ix = int(row["ix"])
+                if ix > max_ix:
+                    max_ix = ix
+                raw_rows.append((ix, row))
+
+        num_classes = max_ix + 1
+        all_entries = [None] * num_classes
+        aves_mask = np.zeros(num_classes, dtype=bool)
+        aves_entries = []
+        by_common_lower = {}
+        by_sci_lower = {}
+        by_de_lower = {}
+        api_labels_list = []
+        api_labels_de = {}
+
+        for ix, row in raw_rows:
+            sci = (row.get("scientific_name") or "").strip()
+            com = (row.get("common_name") or row.get("common_name_en") or "").strip()
+            de = (row.get("common_name_de") or "").strip()
+            tg = (row.get("taxon_group") or "").strip()
+            lbl = f"{sci}_{com}" if sci and com else (com or sci)
+            entry = {
+                "ix": ix,
+                "birdnet_id": (row.get("birdnet_id") or "").strip(),
+                "scientific_name": sci,
+                "common_name": com,
+                "common_name_de": de,
+                "taxon_group": tg,
+                "ebird_code": (row.get("ebird_code") or "").strip(),
+                "label": lbl
+            }
+            all_entries[ix] = entry
+            if tg == "Aves":
+                aves_mask[ix] = True
+                aves_entries.append(entry)
+                api_labels_list.append(lbl)
+                if de:
+                    api_labels_de[lbl] = de
+                    by_de_lower.setdefault(de.lower(), entry)
+                if com:
+                    by_common_lower[com.lower()] = entry
+                    by_common_lower[com.lower().replace("-", " ")] = entry
+                if sci:
+                    by_sci_lower[sci.lower()] = entry
+
+        # Legacy V2.4-Synonyme ergänzen (nur falls Ziel in V3.0 Aves existiert)
+        for v24_en, v30_en in V24_TO_V30_EN_MAP.items():
+            target = by_common_lower.get(v30_en.lower())
+            if target is not None:
+                by_common_lower.setdefault(v24_en.lower(), target)
+                by_common_lower.setdefault(v24_en.lower().replace("-", " "), target)
+        for v24_sci, v30_sci in V24_TO_V30_SCI_MAP.items():
+            target = by_sci_lower.get(v30_sci.lower())
+            if target is not None:
+                by_sci_lower.setdefault(v24_sci.lower(), target)
+
+        _v3_catalog_cache = {
+            "csv_path": csv_path,
+            "num_classes": num_classes,
+            "all_entries": all_entries,
+            "aves_mask": aves_mask,
+            "aves_entries": aves_entries,
+            "by_common_lower": by_common_lower,
+            "by_sci_lower": by_sci_lower,
+            "by_de_lower": by_de_lower,
+            "api_labels_list": api_labels_list,
+            "api_labels_de": api_labels_de
+        }
+        return _v3_catalog_cache
+
+def resolve_v3_aves_entry(query_name, allow_de=True):
+    """Löst einen englischen (V3.0/V2.4), wissenschaftlichen, 'Sci_Common'- oder optional deutschen Namen in den V3.0-Aves-Eintrag auf."""
+    if not query_name:
+        return None
+    catalog = load_v3_aves_catalog()
+    raw = str(query_name).strip()
+    if not raw:
+        return None
+
+    if "_" in raw:
+        s_part, c_part = raw.split("_", 1)
+        if s_part.strip().lower() in catalog["by_sci_lower"]:
+            return catalog["by_sci_lower"][s_part.strip().lower()]
+        if c_part.strip().lower() in catalog["by_common_lower"]:
+            return catalog["by_common_lower"][c_part.strip().lower()]
+
+    clean = raw.lower()
+    if clean in catalog["by_common_lower"]:
+        return catalog["by_common_lower"][clean]
+    if clean in catalog["by_sci_lower"]:
+        return catalog["by_sci_lower"][clean]
+    if allow_de and clean in catalog["by_de_lower"]:
+        return catalog["by_de_lower"][clean]
+
+    clean_norm = clean.replace("-", " ")
+    if clean_norm in catalog["by_common_lower"]:
+        return catalog["by_common_lower"][clean_norm]
+
+    if "grey" in clean_norm:
+        us = clean_norm.replace("grey", "gray")
+        if us in catalog["by_common_lower"]:
+            return catalog["by_common_lower"][us]
+    if "gray" in clean_norm:
+        uk = clean_norm.replace("gray", "grey")
+        if uk in catalog["by_common_lower"]:
+            return catalog["by_common_lower"][uk]
+
+    for p in ("eurasian ", "european ", "common ", "northern ", "western ", "eastern "):
+        cand = p + clean_norm
+        if cand in catalog["by_common_lower"]:
+            return catalog["by_common_lower"][cand]
+        if clean_norm.startswith(p):
+            cand2 = clean_norm[len(p):]
+            if cand2 in catalog["by_common_lower"]:
+                return catalog["by_common_lower"][cand2]
+    return None
+
+
+class GeoProbabilityResult:
+    """Schnelles Lookup-Objekt für Standort- und Wochenwahrscheinlichkeiten über V3.0- und V2.4-Taxonomie."""
+    def __init__(self, by_sci_lower, by_com_lower):
+        self.by_sci_lower = by_sci_lower
+        self.by_com_lower = by_com_lower
+
+    def get_prob(self, common_name="", scientific_name=""):
+        if scientific_name:
+            s_low = scientific_name.strip().lower()
+            if s_low in self.by_sci_lower:
+                return self.by_sci_lower[s_low]
+            s_v24 = V30_TO_V24_SCI_MAP.get(scientific_name.strip(), "").lower()
+            if s_v24 and s_v24 in self.by_sci_lower:
+                return self.by_sci_lower[s_v24]
+            s_v30 = V24_TO_V30_SCI_MAP.get(scientific_name.strip(), "").lower()
+            if s_v30 and s_v30 in self.by_sci_lower:
+                return self.by_sci_lower[s_v30]
+
+        if common_name:
+            entry = resolve_v3_aves_entry(common_name, allow_de=True)
+            if entry is not None:
+                e_sci = entry["scientific_name"].lower()
+                if e_sci in self.by_sci_lower:
+                    return self.by_sci_lower[e_sci]
+                e_sci_24 = V30_TO_V24_SCI_MAP.get(entry["scientific_name"], "").lower()
+                if e_sci_24 and e_sci_24 in self.by_sci_lower:
+                    return self.by_sci_lower[e_sci_24]
+                e_com = entry["common_name"].lower()
+                if e_com in self.by_com_lower:
+                    return self.by_com_lower[e_com]
+
+            c_low = common_name.strip().lower()
+            if c_low in self.by_com_lower:
+                return self.by_com_lower[c_low]
+            c_norm = c_low.replace("-", " ")
+            if c_norm in self.by_com_lower:
+                return self.by_com_lower[c_norm]
+            c_v24 = V30_TO_V24_EN_MAP.get(common_name.strip(), "").lower()
+            if c_v24 and c_v24 in self.by_com_lower:
+                return self.by_com_lower[c_v24]
+        return 0.0
+
+
+class GeoModelAdapter:
+    """Gecachter Geomodel-Adapter mit bidirektionalem Taxonomie-Mapping (V3.0 <-> V2.4)."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cache = {}
+        self._max_cache = 256
+        _ensure_keras_home_accessible()
+        with open(os.devnull, "w") as f_null, contextlib.redirect_stdout(f_null), contextlib.redirect_stderr(f_null):
+            from birdnetlib.species import SpeciesList
+            self._sl = SpeciesList()
+
+    def predict(self, lat, lon, dt=None):
+        if dt is None:
+            dt = datetime.datetime.now()
+        d_obj = dt.date() if isinstance(dt, datetime.datetime) else dt
+        cache_key = (round(float(lat), 4), round(float(lon), 4), d_obj.year, d_obj.month, d_obj.day)
+        with self._lock:
+            if cache_key in self._cache:
+                return self._cache[cache_key]
+
+            with open(os.devnull, "w") as f_null, contextlib.redirect_stdout(f_null), contextlib.redirect_stderr(f_null):
+                pred_list = self._sl.return_list(lat=float(lat), lon=float(lon), date=d_obj, threshold=0.0)
+
+            by_sci = {}
+            by_com = {}
+            for p in pred_list:
+                s_raw = (p.get("scientific_name") or "").strip()
+                c_raw = (p.get("common_name") or "").strip()
+                val = float(p.get("threshold", 0.0))
+                if s_raw:
+                    by_sci[s_raw.lower()] = val
+                    if s_raw in V24_TO_V30_SCI_MAP:
+                        by_sci[V24_TO_V30_SCI_MAP[s_raw].lower()] = val
+                if c_raw:
+                    by_com[c_raw.lower()] = val
+                    by_com[c_raw.lower().replace("-", " ")] = val
+                    if c_raw in V24_TO_V30_EN_MAP:
+                        v3_c = V24_TO_V30_EN_MAP[c_raw]
+                        by_com[v3_c.lower()] = val
+                        by_com[v3_c.lower().replace("-", " ")] = val
+
+            res = GeoProbabilityResult(by_sci, by_com)
+            if len(self._cache) >= self._max_cache:
+                self._cache.clear()
+            self._cache[cache_key] = res
+            return res
+
+
+def get_geo_model_adapter():
+    global _geo_adapter_instance
+    if _geo_adapter_instance is not None:
+        return _geo_adapter_instance
+    with _geo_adapter_lock:
+        if _geo_adapter_instance is None:
+            _geo_adapter_instance = GeoModelAdapter()
+        return _geo_adapter_instance
+
+
+class BirdNetV3Analyzer:
+    """Natives TFLite-Inferenzmodul für BirdNET+ V3.0 Global 12K (32 kHz Input, reine Aves-Auswertung)."""
+    def __init__(self, model_path=None, num_threads=None):
+        self.catalog = load_v3_aves_catalog()
+        self.model_path = model_path or _find_v3_model_tflite_path()
+        if not os.path.exists(self.model_path):
+            raise FileNotFoundError(f"BirdNET V3.0 Modell-Datei nicht gefunden: {self.model_path}")
+
+        self.target_samples = int(BIRDNET_MODEL_RATE * RECORD_SECONDS)  # 96.000 Samples @ 32 kHz (3.0 s)
+        threads = num_threads or max(1, min(8, (os.cpu_count() or 4)))
+        self._lock = threading.Lock()
+
+        self.interpreter = _create_tflite_interpreter(self.model_path, num_threads=threads)
+        in_details = self.interpreter.get_input_details()
+        self.input_index = in_details[0]["index"]
+        self.interpreter.resize_tensor_input(self.input_index, [1, self.target_samples])
+        self.interpreter.allocate_tensors()
+
+        num_classes = self.catalog["num_classes"]
+        out_details = self.interpreter.get_output_details()
+        self.prob_output_index = None
+        for od in out_details:
+            shape = tuple(int(x) for x in od["shape"])
+            if len(shape) == 2 and shape[1] == num_classes:
+                self.prob_output_index = od["index"]
+                break
+        if self.prob_output_index is None:
+            raise RuntimeError(f"Konnte Output-Tensor [1, {num_classes}] im Modell {self.model_path} nicht finden.")
+
+        # Warmup-Lauf für XNNPACK Kernel-Initialisierung
+        warm = np.zeros((1, self.target_samples), dtype=np.float32)
+        self.interpreter.set_tensor(self.input_index, warm)
+        self.interpreter.invoke()
+
+        # Geomodel im selben Prozess vorwärmen
+        self.geo_adapter = get_geo_model_adapter()
+
+    def analyze_audio(self, raw_pcm_int16_bytes, sr=RATE, lat=-1.0, lon=-1.0, dt=None, min_conf=MIN_CONFIDENCE, occ_thresh=0.03):
+        audio_f32 = np.frombuffer(raw_pcm_int16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if sr != BIRDNET_MODEL_RATE and len(audio_f32) > 0:
+            if sr == 48000 and BIRDNET_MODEL_RATE == 32000:
+                audio_32k = signal.resample_poly(audio_f32, 2, 3).astype(np.float32)
+            else:
+                g = math.gcd(int(BIRDNET_MODEL_RATE), int(sr))
+                audio_32k = signal.resample_poly(audio_f32, int(BIRDNET_MODEL_RATE) // g, int(sr) // g).astype(np.float32)
+        else:
+            audio_32k = audio_f32
+
+        audio_32k = np.clip(audio_32k, -1.0, 1.0)
+        if len(audio_32k) < self.target_samples:
+            audio_32k = np.pad(audio_32k, (0, self.target_samples - len(audio_32k)))
+        elif len(audio_32k) > self.target_samples:
+            audio_32k = audio_32k[:self.target_samples]
+
+        input_tensor = audio_32k.reshape(1, self.target_samples)
+        with self._lock:
+            self.interpreter.set_tensor(self.input_index, input_tensor)
+            self.interpreter.invoke()
+            probs = self.interpreter.get_tensor(self.prob_output_index)[0].copy()
+
+        # Strikt auf Vögel (taxon_group == "Aves") und >= min_conf filtern
+        aves_probs = np.where(self.catalog["aves_mask"], probs, 0.0)
+        cand_indices = np.where(aves_probs >= float(min_conf))[0]
+        if len(cand_indices) > 1:
+            cand_indices = cand_indices[np.argsort(aves_probs[cand_indices])[::-1]]
+
+        geo_filter_active = (
+            lat is not None and lon is not None
+            and not (float(lat) == -1.0 and float(lon) == -1.0)
+        )
+        geo_lookup = self.geo_adapter.predict(lat, lon, dt=dt) if geo_filter_active else None
+
+        valid_detections = []
+        all_detections = []
+        all_entries = self.catalog["all_entries"]
+        for idx in cand_indices:
+            entry = all_entries[int(idx)]
+            if entry is None or entry["taxon_group"] != "Aves":
+                continue
+            conf_val = float(aves_probs[int(idx)])
+            sci = entry["scientific_name"]
+            com = entry["common_name"]
+            geo_p = geo_lookup.get_prob(com, sci) if geo_lookup is not None else 1.0
+            det_dict = {
+                "common_name": com,
+                "scientific_name": sci,
+                "common_name_de": entry["common_name_de"],
+                "label": entry["label"],
+                "confidence": conf_val,
+                "geo_prob": float(geo_p),
+                "start_time": 0.0,
+                "end_time": float(RECORD_SECONDS)
+            }
+            all_detections.append(det_dict)
+            if (not geo_filter_active) or (geo_p >= float(occ_thresh)):
+                valid_detections.append(det_dict)
+
+        return valid_detections, all_detections, geo_lookup
+
 
 # Analyzer laden (wird im Hintergrundprozess initialisiert)
 analyzer = None
@@ -408,19 +910,16 @@ def save_detection(species, confidence, snr=0.0, ts=None, geo_prob=0.0):
 def has_german_translation_in_dict(eng_species, full_bird_dict=None):
     if full_bird_dict is None:
         full_bird_dict = load_dictionary()
-    if eng_species not in full_bird_dict:
+    _, entry = lookup_dict_entry(eng_species, full_bird_dict)
+    if entry is None:
         return False, None
-    entry = full_bird_dict[eng_species]
-    if isinstance(entry, dict):
-        trans = str(entry.get("translation", "")).strip()
-    else:
-        trans = str(entry).strip()
+    trans = str(entry.get("translation", "")).strip()
     if trans != "":
         return True, trans
     return False, None
 
 def resolve_eng_and_sci_name(species_de, eng_species="", scientific_name=""):
-    eng_res = str(eng_species or "").strip()
+    eng_res = canonicalize_v3_eng_name(eng_species) if eng_species else ""
     sci_res = str(scientific_name or "").strip()
     full_bird_dict = load_dictionary()
     if not eng_res and species_de:
@@ -428,25 +927,19 @@ def resolve_eng_and_sci_name(species_de, eng_species="", scientific_name=""):
         for k, v in full_bird_dict.items():
             trans = v.get("translation", "") if isinstance(v, dict) else str(v)
             if str(trans).strip().lower() == sp_clean or str(k).strip().lower() == sp_clean:
-                eng_res = k
+                eng_res = canonicalize_v3_eng_name(k)
                 break
+    try:
+        v3_entry = resolve_v3_aves_entry(sci_res or eng_res or species_de, allow_de=True)
+        if v3_entry is not None:
+            if not eng_res:
+                eng_res = v3_entry["common_name"]
+            if not sci_res:
+                sci_res = v3_entry["scientific_name"]
+    except Exception:
+        pass
     if not eng_res:
         eng_res = str(species_de or "").strip()
-    if not sci_res and eng_res:
-        try:
-            label_file = getattr(birdnetlib.analyzer, 'LABEL_PATH', '')
-            if label_file and os.path.exists(label_file):
-                eng_low = eng_res.lower()
-                with open(label_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        line_s = line.strip()
-                        if '_' in line_s:
-                            s_part, c_part = line_s.split('_', 1)
-                            if c_part.strip().lower() == eng_low:
-                                sci_res = s_part.strip()
-                                break
-        except Exception:
-            pass
     return eng_res, sci_res
 
 def send_or_queue_birdweather(wav_path, eng_species, scientific_name, confidence, lat, lon, iso_time=None):
@@ -481,7 +974,7 @@ def send_or_queue_birdweather(wav_path, eng_species, scientific_name, confidence
                 'soundscapeEndTime': float(RECORD_SECONDS),
                 'commonName': eng_species,
                 'scientificName': scientific_name or '',
-                'algorithm': '2p4',
+                'algorithm': BIRDWEATHER_ALGORITHM,
                 'confidence': float(confidence)
             }
             requests.post(det_url, json=det_data, timeout=10)
@@ -719,7 +1212,7 @@ class AudioMonitor:
                             'soundscapeEndTime': float(RECORD_SECONDS),
                             'commonName': qdata['eng_species'],
                             'scientificName': qdata.get('scientific_name', ''),
-                            'algorithm': '2p4',
+                            'algorithm': qdata.get('algorithm', BIRDWEATHER_ALGORITHM),
                             'confidence': qdata['confidence']
                         }
                         requests.post(det_url, json=det_data, timeout=10)
@@ -760,8 +1253,11 @@ class AudioMonitor:
                 if hpf_active:
                     try:
                         cutoff = float(current_settings.get("highpass_freq", 150))
-                        b, a = signal.butter(4, cutoff / (0.5 * RATE), btype='high', analog=False)
-                        zi = signal.lfilter_zi(b, a) * 0.0
+                        if 0 < cutoff < RATE / 2:
+                            b, a = signal.butter(4, cutoff / (0.5 * RATE), btype='high', analog=False)
+                            zi = signal.lfilter_zi(b, a) * 0.0
+                        else:
+                            hpf_active = False
                     except:
                         hpf_active = False
 
@@ -769,8 +1265,11 @@ class AudioMonitor:
                 if lpf_active:
                     try:
                         lpf_cutoff = float(current_settings.get("lowpass_freq", 12000))
-                        b_lpf, a_lpf = signal.butter(4, lpf_cutoff / (0.5 * RATE), btype='low', analog=False)
-                        zi_lpf = signal.lfilter_zi(b_lpf, a_lpf) * 0.0
+                        if 0 < lpf_cutoff < RATE / 2:
+                            b_lpf, a_lpf = signal.butter(4, lpf_cutoff / (0.5 * RATE), btype='low', analog=False)
+                            zi_lpf = signal.lfilter_zi(b_lpf, a_lpf) * 0.0
+                        else:
+                            lpf_active = False
                     except:
                         lpf_active = False
 
@@ -875,17 +1374,23 @@ class AudioMonitor:
         
         if is_new_species:
             full_bird_dict = load_dictionary()
-            if eng_species not in full_bird_dict:
+            existing_key, _ = lookup_dict_entry(eng_species, full_bird_dict)
+            if existing_key is None:
+                auto_de = str(det.get('auto_translation', '') or '').strip()
                 full_bird_dict[eng_species] = {
-                    "translation": "",
+                    "translation": auto_de,
+                    "aufenthalt": "",
+                    "status": "",
                     "blocklist": False,
-                    "ind_conf": "",
                     "force_active": False,
-                    "link": "",
-                    "priority": False
+                    "ind_conf": None,
+                    "ind_occt": None
                 }
                 save_dictionary(full_bird_dict)
-                update_log(f"INFO: Neue Art ins Dictionary aufgenommen: {eng_species}")
+                if auto_de:
+                    update_log(f"INFO: Neue Art ins Dictionary aufgenommen: {eng_species} -> {auto_de}")
+                else:
+                    update_log(f"INFO: Neue Art ins Dictionary aufgenommen: {eng_species}")
         
         temp_commit_wav = "temp_commit.wav"
         try:
@@ -937,7 +1442,7 @@ class AudioMonitor:
                         'soundscapeEndTime': float(RECORD_SECONDS),
                         'commonName': eng_species,
                         'scientificName': best.get('scientific_name', ''),
-                        'algorithm': '2p4',
+                        'algorithm': BIRDWEATHER_ALGORITHM,
                         'confidence': confidence
                     }
                     requests.post(det_url, json=det_data, timeout=10)
@@ -1158,163 +1663,156 @@ class AudioMonitor:
                 
                 # Update Occurrence Threshold dynamically
                 occ_thresh = get_effective_occurrence_threshold()
+                now_eval = datetime.datetime.now()
+                full_bird_dict = load_dictionary()
 
-                recording = Recording(
-                    analyzer,
-                    TEMP_WAV,
+                valid_detections, all_detections, geo_lookup = analyzer.analyze_audio(
+                    raw_data,
+                    sr=RATE,
                     lat=lat,
                     lon=lon,
-                    date=datetime.datetime.now(),
+                    dt=now_eval,
                     min_conf=MIN_CONFIDENCE,
-                    filter_threshold=occ_thresh
+                    occ_thresh=occ_thresh
                 )
 
-                # Check for forced species in bird_dictionary
-                full_bird_dict = load_dictionary()
-                forced_species = []
-                for eng_name, props in full_bird_dict.items():
-                    if isinstance(props, dict) and props.get("force_active", False):
-                        forced_species.append(eng_name)
-
-                with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
-                    recording.analyze()
-                
-                # Ergebnisse verarbeiten
-                valid_detections = recording.detections.copy() if recording.detections else []
-                
-                geo_prob_dict = {}
-                try:
-                    if hasattr(analyzer, 'species_class'):
-                        with open(os.devnull, 'w') as f_out, contextlib.redirect_stdout(f_out), contextlib.redirect_stderr(f_out):
-                            geo_probs = analyzer.species_class.return_list(lon=lon, lat=lat, date=datetime.datetime.now(), threshold=0.0)
-                        geo_prob_dict = {item['common_name']: item['threshold'] for item in geo_probs}
-                except Exception:
-                    pass
-                
-                # Manuell die Forced Species hinzufügen und lokationsgefilterte Arten loggen
-                if hasattr(recording, 'detection_list'):
+                # Manuell Forced-/Ind-OccT-Species retten und lokationsgefilterte Arten loggen
+                if all_detections:
                     allowed_labels = {d['label'] for d in valid_detections}
                     app_min_conf = float(settings.get("threshold", MIN_CONFIDENCE * 100)) / 100.0
-                    
-                    for raw_d in recording.detection_list:
-                        eng_species = raw_d.common_name
+
+                    for raw_d in all_detections:
+                        eng_species = raw_d['common_name']
+                        raw_sci = raw_d.get('scientific_name', '')
+                        raw_conf = float(raw_d['confidence'])
+                        geo_prob_val = float(raw_d.get('geo_prob', 0.0))
                         species_min_conf = app_min_conf
-                        
+
+                        dict_key, dict_props = lookup_dict_entry(eng_species, full_bird_dict)
+                        is_forced = False
                         ind_occt_val = None
-                        if eng_species in full_bird_dict and isinstance(full_bird_dict[eng_species], dict):
-                            ind_conf_val = full_bird_dict[eng_species].get("ind_conf")
+                        if dict_props is not None:
+                            is_forced = bool(dict_props.get("force_active", False))
+                            ind_conf_val = dict_props.get("ind_conf")
                             if ind_conf_val is not None and str(ind_conf_val).strip() != "":
                                 try:
                                     species_min_conf = float(ind_conf_val) / 100.0
                                 except (ValueError, TypeError):
                                     pass
-                                    
-                            ind_occt_str = full_bird_dict[eng_species].get("ind_occt")
+
+                            ind_occt_str = dict_props.get("ind_occt")
                             if ind_occt_str is not None and str(ind_occt_str).strip() != "":
                                 try:
                                     ind_occt_val = float(ind_occt_str)
                                 except (ValueError, TypeError):
                                     pass
 
-                        if raw_d.label not in allowed_labels:
-                            is_forced = (forced_species and eng_species in forced_species)
+                        if raw_d['label'] not in allowed_labels:
                             rescue = False
-                            
                             if is_forced:
                                 rescue = True
-                            elif ind_occt_val is not None:
-                                geo_prob_val = geo_prob_dict.get(eng_species, 0.0)
-                                if geo_prob_val >= ind_occt_val:
-                                    rescue = True
+                            elif ind_occt_val is not None and geo_prob_val >= ind_occt_val:
+                                rescue = True
 
                             if rescue:
-                                conf_to_check = recording.minimum_confidence if is_forced else species_min_conf
-                                if raw_d.confidence >= conf_to_check:
-                                    try:
-                                        forced_dict = recording.return_detection_dict(raw_d)
-                                        valid_detections.append(forced_dict)
-                                        allowed_labels.add(raw_d.label)
-                                    except Exception as e:
-                                        update_log(f"Fehler beim manuellen Hinzufügen von Force/OccT-Species: {e}")
+                                conf_to_check = MIN_CONFIDENCE if is_forced else species_min_conf
+                                if raw_conf >= conf_to_check:
+                                    valid_detections.append(dict(raw_d))
+                                    allowed_labels.add(raw_d['label'])
                             else:
-                                if raw_d.confidence >= species_min_conf:
+                                if raw_conf >= species_min_conf:
                                     try:
-                                        species = bird_dict.get(eng_species, eng_species)
+                                        species = bird_dict.get(eng_species) or (raw_d.get('common_name_de') or eng_species)
                                         if settings.get("log_blocklist", True):
-                                            geo_prob_val = geo_prob_dict.get(eng_species, 0.0)
                                             prob_switch_active = settings.get("log_blocklist_prob_switch", False)
-                                            
+
                                             should_log = True
                                             if prob_switch_active and round(geo_prob_val * 100, 2) <= 0.1:
                                                 should_log = False
-                                                
+
                                             if should_log:
                                                 with open("blocklist-log.txt", "a", encoding="utf-8") as f:
                                                     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                                    f.write(f"{ts} > Low probability for your area,LAT:{lat},LON:{lon},K:{raw_d.confidence*100:.0f}%,P:{geo_prob_val*100:.2f}%,SNR:{calculated_snr:.1f}dB,Species:{species} > erkannt\n")
-                                                is_dict_blocked = (
-                                                    eng_species in full_bird_dict
-                                                    and isinstance(full_bird_dict[eng_species], dict)
-                                                    and bool(full_bird_dict[eng_species].get("blocklist", False))
-                                                )
+                                                    f.write(f"{ts} > Low probability for your area,LAT:{lat},LON:{lon},K:{raw_conf*100:.0f}%,P:{geo_prob_val*100:.2f}%,SNR:{calculated_snr:.1f}dB,Species:{species} > erkannt\n")
+                                                is_dict_blocked = bool(dict_props and dict_props.get("blocklist", False))
                                                 has_de, de_name = has_german_translation_in_dict(eng_species, full_bird_dict)
                                                 if has_de and not is_dict_blocked:
-                                                    raw_sci = getattr(raw_d, 'scientific_name', '') or (raw_d.label.split('_')[0] if hasattr(raw_d, 'label') and '_' in str(raw_d.label) else '')
                                                     save_waiting_detection(
                                                         de_species=de_name,
                                                         eng_species=eng_species,
                                                         scientific_name=raw_sci,
-                                                        confidence=float(raw_d.confidence),
+                                                        confidence=raw_conf,
                                                         calculated_snr=calculated_snr,
                                                         geo_prob_val=geo_prob_val,
                                                         lat=lat,
                                                         lon=lon
                                                     )
-                                                if settings.get("log_blocklist_pushover", False) and eng_species in full_bird_dict:
+                                                if settings.get("log_blocklist_pushover", False) and dict_key is not None:
                                                     if not is_dict_blocked:
                                                         threading.Thread(
                                                             target=check_and_send_blocklist_pushover,
-                                                            args=(species, float(raw_d.confidence)),
+                                                            args=(species, raw_conf),
                                                             daemon=True
                                                         ).start()
-                                    except Exception as e:
+                                    except Exception:
                                         pass
 
                 if valid_detections:
                     current_detected_species = set()
-                    
+                    existing_de_translations = {
+                        str(v.get("translation", "")).strip().lower()
+                        for v in full_bird_dict.values()
+                        if isinstance(v, dict) and str(v.get("translation", "")).strip()
+                    }
+
                     for best in valid_detections:
                         eng_species = best['common_name']
-                        
+                        geo_prob_val = float(best.get('geo_prob', 0.0))
+
                         # Zeitbasierte Plausibilitätskorrektur: Sperber (tagaktiv) -> Waldohreule (nachtaktiv)
                         # Bettelrufe von jungen Waldohreulen werden nachts oft fälschlich als Sperber erkannt.
-                        current_hour = datetime.datetime.now().hour
+                        current_hour = now_eval.hour
                         if eng_species == "Eurasian Sparrowhawk" and (current_hour >= 21 or current_hour <= 4):
                             eng_species = "Long-eared Owl"
+                            best = dict(best)
+                            best['common_name'] = "Long-eared Owl"
+                            best['scientific_name'] = "Asio otus"
+                            best['common_name_de'] = "Waldohreule"
+                            if geo_lookup is not None:
+                                geo_prob_val = float(geo_lookup.get_prob("Long-eared Owl", "Asio otus"))
                             update_log("INFO: Sperber in der Nacht erkannt -> Automatisch korrigiert zu Waldohreule")
 
-                        species = bird_dict.get(eng_species, eng_species)
+                        dict_key, dict_props = lookup_dict_entry(eng_species, full_bird_dict)
+                        auto_translation = ""
+                        if dict_key is not None:
+                            species = bird_dict.get(dict_key, bird_dict.get(eng_species, eng_species))
+                        else:
+                            csv_de = str(best.get('common_name_de') or '').strip()
+                            if csv_de and csv_de.lower() not in existing_de_translations:
+                                species = csv_de
+                                auto_translation = csv_de
+                            else:
+                                species = bird_dict.get(eng_species, eng_species)
+
                         confidence = float(best['confidence'])
-                        
                         min_conf = float(settings.get("threshold", MIN_CONFIDENCE * 100)) / 100.0
                         min_snr_val = float(settings.get("min_snr", 0.0))
-                        full_bird_dict = load_dictionary()
 
                         is_blocklisted = False
                         is_forced = False
                         ind_occt_val = None
-                        if eng_species in full_bird_dict and isinstance(full_bird_dict[eng_species], dict):
-                            is_blocklisted = full_bird_dict[eng_species].get("blocklist", False)
-                            is_forced = full_bird_dict[eng_species].get("force_active", False)
-                            
-                            ind_conf_val = full_bird_dict[eng_species].get("ind_conf")
+                        if dict_props is not None:
+                            is_blocklisted = bool(dict_props.get("blocklist", False))
+                            is_forced = bool(dict_props.get("force_active", False))
+
+                            ind_conf_val = dict_props.get("ind_conf")
                             if ind_conf_val is not None and str(ind_conf_val).strip() != "":
                                 try:
                                     min_conf = float(ind_conf_val) / 100.0
                                 except (ValueError, TypeError):
                                     pass
-                                    
-                            ind_occt_str = full_bird_dict[eng_species].get("ind_occt")
+
+                            ind_occt_str = dict_props.get("ind_occt")
                             if ind_occt_str is not None and str(ind_occt_str).strip() != "":
                                 try:
                                     ind_occt_val = float(ind_occt_str)
@@ -1325,35 +1823,33 @@ class AudioMonitor:
                             if confidence >= min_conf and calculated_snr > min_snr_val:
                                 try:
                                     if settings.get("log_blocklist", True):
-                                        geo_prob_val = geo_prob_dict.get(eng_species, 0.0)
                                         prob_switch_active = settings.get("log_blocklist_prob_switch", False)
-                                        
+
                                         should_log = True
                                         if prob_switch_active and round(geo_prob_val * 100, 2) <= 0.1:
                                             should_log = False
-                                            
+
                                         if should_log:
                                             with open("blocklist-log.txt", "a", encoding="utf-8") as f:
                                                 ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                                                 f.write(f"{ts}, {species}, {confidence*100:.0f}%, {calculated_snr:.1f} dB, Geo-Prob: {geo_prob_val*100:.2f}%, {lat}, {lon}\n")
-                                except Exception as e:
+                                except Exception:
                                     pass
                                 update_log(f"Ignoriert (Blocklist): {species}")
-                                
+
                             # If a bird is blocklisted, remove pending
                             if species in pending_detections:
                                 del pending_detections[species]
-                                
+
                         else:
                             passes_occt = True
                             if not is_forced and ind_occt_val is not None:
-                                geo_prob_val = geo_prob_dict.get(eng_species, 0.0)
                                 if geo_prob_val < ind_occt_val:
                                     passes_occt = False
-                                    
+
                             if passes_occt and confidence >= min_conf and calculated_snr > min_snr_val:
                                 current_detected_species.add(species)
-                                
+
                                 is_new_species = False
                                 try:
                                     conn_check = sqlite3.connect(DB_FILE)
@@ -1365,7 +1861,6 @@ class AudioMonitor:
                                 except Exception as e:
                                     print(f"Fehler bei DB-Check für neue Art: {e}")
 
-                                geo_prob_val = geo_prob_dict.get(eng_species, 0.0)
                                 current_det_data = {
                                     'species': species,
                                     'confidence': confidence,
@@ -1373,6 +1868,7 @@ class AudioMonitor:
                                     'is_new_species': is_new_species,
                                     'raw_data': raw_data,
                                     'eng_species': eng_species,
+                                    'auto_translation': auto_translation,
                                     'best': best,
                                     'lat': lat,
                                     'lon': lon,
@@ -6548,19 +7044,13 @@ def api_control_bulk_rename_species():
 @app.route('/api/model_labels')
 def api_model_labels():
     try:
-        model_dir = os.path.join(os.path.dirname(__file__), 'model')
-        labels_path = None
-        if os.path.exists(model_dir):
-            for file in os.listdir(model_dir):
-                if file.endswith('_Labels.txt') or file.endswith('Labels.txt'):
-                    labels_path = os.path.join(model_dir, file)
-                    break
-        
-        if not labels_path or not os.path.exists(labels_path):
-            return jsonify({"error": "Label-Datei nicht gefunden."}), 404
-        with open(labels_path, 'r', encoding='utf-8') as f:
-            labels = [line.strip() for line in f if line.strip()]
-        return jsonify({"labels": labels})
+        catalog = load_v3_aves_catalog()
+        return jsonify({
+            "labels": catalog["api_labels_list"],
+            "labels_de": catalog["api_labels_de"]
+        })
+    except FileNotFoundError:
+        return jsonify({"error": "Label-Datei nicht gefunden."}), 404
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -6593,10 +7083,10 @@ def api_status():
 
 @app.route('/api/check_model_update')
 def check_model_update():
-    current_version = "V2.4"
+    current_version = BIRDNET_MODEL_VERSION
     try:
         import urllib.request
-        import json
+        import re
         req = urllib.request.Request(
             'https://api.github.com/repos/birdnet-team/BirdNET-Analyzer/releases/latest',
             headers={'User-Agent': 'Mozilla/5.0'}
@@ -6605,17 +7095,18 @@ def check_model_update():
             data = json.loads(response.read().decode())
             latest_version = data.get('tag_name', '')
             html_url = data.get('html_url', 'https://github.com/birdnet-team/BirdNET-Analyzer/releases')
-            
-            cur_norm = current_version.lower().replace('v', '').strip()
-            lat_norm = latest_version.lower().replace('v', '').strip()
-            
-            if lat_norm.startswith(cur_norm) and len(lat_norm) <= len(cur_norm) + 2:
-                is_newer = False
-            elif lat_norm != cur_norm:
-                is_newer = True
-            else:
-                is_newer = False
-                
+
+            def _ver_tuple(v_str):
+                nums = re.findall(r'\d+', str(v_str).split('-')[0])
+                parts = [int(x) for x in nums[:3]]
+                while len(parts) < 3:
+                    parts.append(0)
+                return tuple(parts)
+
+            cur_t = _ver_tuple(current_version)
+            lat_t = _ver_tuple(latest_version)
+            is_newer = bool(latest_version) and (lat_t > cur_t)
+
             return jsonify({
                 "success": True,
                 "current_version": current_version,
@@ -7237,10 +7728,9 @@ def run_audio_process(running_event, log_q, shared_al, shared_ql, shared_wf):
     global log_queue_global, shared_audio_level_global, shared_queue_length_global, shared_waterfall_global
     global analyzer
     
-    print("Initialisiere BirdNET Analyzer...")
-    with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
-        analyzer = Analyzer()
-    print("OK: BirdNET Analyzer bereit.")
+    print(f"Initialisiere BirdNET {BIRDNET_MODEL_VERSION} Analyzer (Global 12K, 32 kHz)...")
+    analyzer = BirdNetV3Analyzer()
+    print(f"OK: BirdNET {BIRDNET_MODEL_VERSION} Analyzer bereit ({len(analyzer.catalog['aves_entries'])} Vogelarten aktiv).")
     
     log_queue_global = log_q
     shared_audio_level_global = shared_al
@@ -7772,11 +8262,20 @@ def update_dictionary():
         
         new_dict = response.json()
         local_dict = load_dictionary()
+        existing_de = {
+            str(v.get("translation", "")).strip().lower()
+            for v in local_dict.values()
+            if isinstance(v, dict) and str(v.get("translation", "")).strip()
+        }
         added = 0
-        
+
         for key, value in new_dict.items():
-            if key not in local_dict:
-                local_dict[key] = value
+            canon_key = canonicalize_v3_eng_name(key)
+            val_de = str(value.get("translation", "")).strip().lower() if isinstance(value, dict) else str(value).strip().lower()
+            if canon_key not in local_dict and key not in local_dict and (not val_de or val_de not in existing_de):
+                local_dict[canon_key] = value
+                if val_de:
+                    existing_de.add(val_de)
                 added += 1
                 
         if added > 0:
@@ -7790,40 +8289,37 @@ def update_dictionary():
 @app.route('/api/weekly_probability', methods=['POST'])
 def weekly_probability_route():
     try:
-        from birdnetlib.species import SpeciesList
-        import datetime
-        import contextlib
-        
         data = request.json
         target_species_key = data.get('species_key')
-        
+
         if not target_species_key:
             return jsonify({'success': False, 'msg': 'Keine Vogelart angegeben.'})
 
         local_settings = load_settings()
         lat = float(local_settings.get('gps_lat', 0.0))
         lon = float(local_settings.get('gps_lon', 0.0))
-        
-        sci_name_target = None
-        parts = target_species_key.split('_')
-        if len(parts) >= 2:
-            sci_name_target = parts[0]
-            
+
+        v3_entry = resolve_v3_aves_entry(target_species_key, allow_de=True)
+        sci_name_target = v3_entry["scientific_name"] if v3_entry else (target_species_key.split('_', 1)[0] if '_' in target_species_key else "")
+        com_name_target = v3_entry["common_name"] if v3_entry else target_species_key
+
         req_year = data.get('year') if isinstance(data, dict) else None
         try:
             current_year = int(req_year) if req_year is not None else datetime.date.today().isocalendar()[0]
         except (ValueError, TypeError):
             current_year = datetime.date.today().isocalendar()[0]
         num_weeks = _iso_weeks_in_year(current_year)
-        
+
         weekly_probs = []
         weekly_thresholds = []
-        
+
         full_bird_dict = load_dictionary()
-        species_info = full_bird_dict.get(target_species_key, {})
+        _, species_info = lookup_dict_entry(target_species_key, full_bird_dict)
+        if species_info is None:
+            species_info = {}
         is_forced = species_info.get("force_active", False)
         is_blocklisted = species_info.get("blocklist", False)
-        
+
         ind_occt_val = None
         ind_occt_str = species_info.get("ind_occt")
         if ind_occt_str is not None and str(ind_occt_str).strip() != "":
@@ -7831,69 +8327,53 @@ def weekly_probability_route():
                 ind_occt_val = float(ind_occt_str)
             except (ValueError, TypeError):
                 pass
-                
+
         auto_season_lowering_active = local_settings.get("auto_season_lowering", False)
         global_occt = float(local_settings.get("occurrence_threshold", 0.03))
-        
+
         lowering_weeks = {}
         lowering_default = global_occt
         lowering_file = "auto_season_lowering.json"
         if os.path.exists(lowering_file):
             try:
-                import json
-                with open(lowering_file, "r") as f:
+                with open(lowering_file, "r", encoding="utf-8") as f:
                     data_lowering = json.load(f)
                 lowering_weeks = data_lowering.get("weeks", {})
                 lowering_default = float(data_lowering.get("default", global_occt))
             except Exception:
                 pass
-        
-        weekly_lowering = []
-        with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
-            for week in range(1, num_weeks + 1):
-                # Calculate a date in the given week (Monday)
-                d = datetime.date.fromisocalendar(current_year, week, 1)
-                
-                sl = SpeciesList()
-                predicted = sl.return_list(lat=lat, lon=lon, date=d, threshold=0.0)
-                
-                prob = 0.0
-                if sci_name_target:
-                    for p in predicted:
-                        if p['scientific_name'] == sci_name_target:
-                            prob = float(p['threshold'])
-                            break
-                else:
-                    for p in predicted:
-                        if p['scientific_name'] in target_species_key or p['common_name'] == target_species_key:
-                            prob = float(p['threshold'])
-                            break
-                            
-                weekly_probs.append(round(prob * 100, 2))
-                
-                week_thresh = global_occt
-                raw_lowering = lowering_default
-                if auto_season_lowering_active:
-                    cw_str = str(week)
-                    if cw_str in lowering_weeks:
-                        try:
-                            raw_lowering = float(lowering_weeks[cw_str])
-                        except:
-                            pass
-                
-                weekly_lowering.append(round(raw_lowering * 100, 2))
 
-                if is_forced:
-                    week_thresh = 0.0
-                elif is_blocklisted:
-                    week_thresh = 1.0 # Max probability is 1.0
-                elif ind_occt_val is not None:
-                    week_thresh = ind_occt_val
-                else:
-                    if auto_season_lowering_active:
-                        week_thresh = raw_lowering
-                
-                weekly_thresholds.append(round(week_thresh * 100, 2))
+        geo_adapter = get_geo_model_adapter()
+        weekly_lowering = []
+        for week in range(1, num_weeks + 1):
+            d = datetime.date.fromisocalendar(current_year, week, 1)
+            geo_res = geo_adapter.predict(lat=lat, lon=lon, dt=d)
+            prob = float(geo_res.get_prob(com_name_target, sci_name_target))
+            weekly_probs.append(round(prob * 100, 2))
+
+            week_thresh = global_occt
+            raw_lowering = lowering_default
+            if auto_season_lowering_active:
+                cw_str = str(week)
+                if cw_str in lowering_weeks:
+                    try:
+                        raw_lowering = float(lowering_weeks[cw_str])
+                    except Exception:
+                        pass
+
+            weekly_lowering.append(round(raw_lowering * 100, 2))
+
+            if is_forced:
+                week_thresh = 0.0
+            elif is_blocklisted:
+                week_thresh = 1.0  # Max probability is 1.0
+            elif ind_occt_val is not None:
+                week_thresh = ind_occt_val
+            else:
+                if auto_season_lowering_active:
+                    week_thresh = raw_lowering
+
+            weekly_thresholds.append(round(week_thresh * 100, 2))
                 
         settings_info = {
             "global_occt": global_occt,
@@ -7921,9 +8401,6 @@ def api_probability_check():
         return jsonify({'success': False, 'msg': 'Nicht authentifiziert.'}), 401
         
     try:
-        from birdnetlib.species import SpeciesList
-        import datetime
-        
         req_data = request.get_json(silent=True) or {}
         threshold_pct = float(req_data.get('threshold_pct', 50.0))
         if threshold_pct < 0 or threshold_pct > 100:
@@ -7965,104 +8442,26 @@ def api_probability_check():
             except Exception:
                 pass
 
-        # Labels aus Modell laden
-        model_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'model')
-        labels_path = None
-        if os.path.exists(model_dir):
-            for file in os.listdir(model_dir):
-                if file.endswith('_Labels.txt') or file.endswith('Labels.txt'):
-                    labels_path = os.path.join(model_dir, file)
-                    break
-        if not labels_path and hasattr(birdnetlib.analyzer, 'LABEL_PATH') and os.path.exists(birdnetlib.analyzer.LABEL_PATH):
-            labels_path = birdnetlib.analyzer.LABEL_PATH
-
-        model_labels_raw = []
-        if labels_path and os.path.exists(labels_path):
-            with open(labels_path, 'r', encoding='utf-8') as f:
-                model_labels_raw = [line.strip() for line in f if line.strip()]
-
-        common_to_model = {}
-        sci_to_model = {}
-        for l in model_labels_raw:
-            parts = l.split('_', 1)
-            sci = parts[0].strip() if len(parts) > 1 else ""
-            com = parts[1].strip() if len(parts) > 1 else l.strip()
-            if com:
-                common_to_model[com.lower()] = (sci, com)
-                common_to_model[com.lower().replace('-', ' ')] = (sci, com)
-            if sci:
-                sci_to_model[sci.lower()] = (sci, com)
+        # Labels aus BirdNET V3.0 CSV-Katalog (nur taxon_group == 'Aves') laden
+        load_v3_aves_catalog()
 
         def resolve_model_species(name):
-            clean = name.strip().lower()
-            if clean in common_to_model:
-                return common_to_model[clean]
-            if clean in sci_to_model:
-                return sci_to_model[clean]
-            
-            clean_norm = clean.replace('-', ' ')
-            if clean_norm in common_to_model:
-                return common_to_model[clean_norm]
-                
-            # US/UK Schreibweise (Grey <-> Gray)
-            if 'grey' in clean_norm:
-                us = clean_norm.replace('grey', 'gray')
-                if us in common_to_model:
-                    return common_to_model[us]
-            if 'gray' in clean_norm:
-                uk = clean_norm.replace('gray', 'grey')
-                if uk in common_to_model:
-                    return common_to_model[uk]
-                    
-            # Präfixe (z. B. Eurasian / European / Common)
-            prefixes = ['eurasian ', 'european ', 'common ', 'northern ', 'western ', 'eastern ']
-            for p in prefixes:
-                cand = p + clean_norm
-                if cand in common_to_model:
-                    return common_to_model[cand]
-                if clean_norm.startswith(p):
-                    cand2 = clean_norm[len(p):]
-                    if cand2 in common_to_model:
-                        return common_to_model[cand2]
+            entry = resolve_v3_aves_entry(name, allow_de=False)
+            if entry is not None:
+                return (entry["scientific_name"], entry["common_name"])
             return None
 
-        # Wöchentliche Wahrscheinlichkeiten für alle KW einmalig berechnen (Performance!)
+        # Wöchentliche Wahrscheinlichkeiten für alle KW einmalig über GeoModelAdapter berechnen
+        geo_adapter = get_geo_model_adapter()
         weekly_preds = {}
-        with open(os.devnull, 'w') as f_null, contextlib.redirect_stdout(f_null), contextlib.redirect_stderr(f_null):
-            for week in range(1, num_weeks + 1):
-                d = datetime.date.fromisocalendar(current_year, week, 1)
-                sl = SpeciesList()
-                pred_list = sl.return_list(lat=lat, lon=lon, date=d, threshold=0.0)
-                by_sci = {}
-                by_com = {}
-                for p in pred_list:
-                    s_name = p.get('scientific_name', '')
-                    c_name = p.get('common_name', '')
-                    thresh_val = float(p.get('threshold', 0.0))
-                    if s_name:
-                        by_sci[s_name.lower()] = thresh_val
-                    if c_name:
-                        by_com[c_name.lower()] = thresh_val
-                        by_com[c_name.lower().replace('-', ' ')] = thresh_val
-                weekly_preds[week] = {'by_sci': by_sci, 'by_com': by_com}
+        for week in range(1, num_weeks + 1):
+            d = datetime.date.fromisocalendar(current_year, week, 1)
+            weekly_preds[week] = geo_adapter.predict(lat=lat, lon=lon, dt=d)
 
         def get_species_weekly_probs(model_info, raw_key):
-            probs = []
-            sci = model_info[0].lower() if model_info and model_info[0] else None
-            com = model_info[1].lower() if model_info and model_info[1] else raw_key.lower()
-            com_norm = com.replace('-', ' ')
-            
-            for week in range(1, num_weeks + 1):
-                w_data = weekly_preds[week]
-                prob = 0.0
-                if sci and sci in w_data['by_sci']:
-                    prob = w_data['by_sci'][sci]
-                elif com in w_data['by_com']:
-                    prob = w_data['by_com'][com]
-                elif com_norm in w_data['by_com']:
-                    prob = w_data['by_com'][com_norm]
-                probs.append(prob)
-            return probs
+            sci = model_info[0] if model_info and model_info[0] else ""
+            com = model_info[1] if model_info and model_info[1] else raw_key
+            return [float(weekly_preds[week].get_prob(com, sci)) for week in range(1, num_weeks + 1)]
 
         results = []
         dict_index = 0
@@ -8226,45 +8625,28 @@ def api_probability_check():
 @app.route('/api/control/check_probability', methods=['GET'])
 def check_probability_route():
     try:
-        from birdnetlib.species import SpeciesList
-        import datetime
-        
         local_settings = load_settings()
         lat = float(local_settings.get('gps_lat', 0.0))
         lon = float(local_settings.get('gps_lon', 0.0))
-        
+
         threshold_val = get_effective_occurrence_threshold()
-        
+
         if not os.path.exists(DICTIONARY_FILE):
             return jsonify({'success': False, 'msg': 'dictionary.json existiert nicht.'})
         with open(DICTIONARY_FILE, 'r', encoding='utf-8') as f:
             dictionary = json.load(f)
-            
-        with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
-            sl = SpeciesList()
-            predicted = sl.return_list(lat=lat, lon=lon, date=datetime.datetime.now(), threshold=0.0)
-        
+
+        geo_res = get_geo_model_adapter().predict(lat=lat, lon=lon, dt=datetime.datetime.now())
+
         results = []
         for vogel_name, props in dictionary.items():
-            trans = props.get("translation", "")
+            trans = props.get("translation", "") if isinstance(props, dict) else str(props)
             translated_name = trans if str(trans).strip() != "" else vogel_name
-            parts = vogel_name.split('_')
-            if len(parts) >= 2:
-                sci_name = parts[0]
-                prob = 0.0
-                for p in predicted:
-                    if p['scientific_name'] == sci_name:
-                        prob = float(p['threshold'])
-                        break
-                results.append((vogel_name, translated_name, prob))
-            else:
-                # Fallback if dictionary keys are different (which they are)
-                prob = 0.0
-                for p in predicted:
-                    if p['scientific_name'] in vogel_name or p['common_name'] == vogel_name:
-                        prob = float(p['threshold'])
-                        break
-                results.append((vogel_name, translated_name, prob))
+            v3_entry = resolve_v3_aves_entry(vogel_name, allow_de=False)
+            sci_name = v3_entry["scientific_name"] if v3_entry else (vogel_name.split('_', 1)[0] if '_' in vogel_name else "")
+            com_name = v3_entry["common_name"] if v3_entry else vogel_name
+            prob = float(geo_res.get_prob(com_name, sci_name))
+            results.append((vogel_name, translated_name, prob))
                 
         results.sort(key=lambda x: x[2], reverse=True)
         

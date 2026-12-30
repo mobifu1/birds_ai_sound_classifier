@@ -1,2 +1,0 @@
-Die Birdnet Gemeinschaft hat die neue Version V3.0 released.
-Ich möchte nun zwischen den beiden Modellen alt:V2.4 und neu:V3.0 zukünftig umschalten können. Das muss nicht zwingend "on the fly" funktionieren. Bitte prüfe hier "https://github.com/birdnet-team/BirdNET-Analyzer/releases/tag/v3.0.0" die relevanten Abhängigkeiten zur Implementation in meinen vorhandenen Python Code. Bitte noch keinen Code ändern. Erstelle dafür einen Implementationsplan. Die zukünftige Versionsnummer meiner Applikation soll V2.0.0-RC1 sein.

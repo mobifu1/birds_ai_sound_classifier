@@ -52,7 +52,7 @@ BIRDWEATHER_ALGORITHM = "3p0"
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V2.0.0-RC3"
+APP_VERSION = "V2.0.0-RC4"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -1622,6 +1622,9 @@ def load_settings():
             if "radar_snr_max_distance" not in data:
                 data["radar_snr_max_distance"] = 1.9
                 changed = True
+            if "radar_air_absorption" not in data:
+                data["radar_air_absorption"] = 7.0
+                changed = True
             if "radar_distance_species" not in data:
                 data["radar_distance_species"] = ""
                 changed = True
@@ -1643,6 +1646,7 @@ def load_settings():
         "birdweather_query_period": "1_day",
         "birdweather_query_station_type": "all",
         "radar_snr_max_distance": 1.9,
+        "radar_air_absorption": 7.0,
         "radar_distance_species": ""
     }
 
@@ -2499,17 +2503,24 @@ class AudioMonitor:
                 wf.writeframes(raw_data)
                 wf.close()
 
-                # SNR berechnen
+                # Ereignis-SNR berechnen (95. Perzentil der 100-ms-Fenster gegen 10. Perzentil Grundrauschen)
                 try:
                     audio_data = np.frombuffer(raw_data, dtype=np.int16)
                     if np.max(np.abs(audio_data)) > 0:
-                        rms_signal = np.sqrt(np.mean(np.square(audio_data.astype(np.float32))))
-                        window_size = RATE // 10
-                        windows = [audio_data[i:i+window_size] for i in range(0, len(audio_data), window_size)]
-                        rms_windows = [np.sqrt(np.mean(np.square(w.astype(np.float32)))) for w in windows if len(w) > 0]
-                        noise_floor = np.percentile(rms_windows, 10) if rms_windows else 1.0
-                        noise_floor = max(noise_floor, 1.0)
-                        calculated_snr = float(20 * np.log10(rms_signal / noise_floor))
+                        audio_f32 = audio_data.astype(np.float32)
+                        window_size = max(1, RATE // 10)
+                        windows = [audio_f32[i:i+window_size] for i in range(0, len(audio_f32), window_size)]
+                        rms_windows = [float(np.sqrt(np.mean(np.square(w)))) for w in windows if len(w) > 0]
+                        if rms_windows:
+                            rms_signal = float(np.percentile(rms_windows, 95))
+                            noise_floor = max(float(np.percentile(rms_windows, 10)), 1.0)
+                        else:
+                            rms_signal = float(np.sqrt(np.mean(np.square(audio_f32))))
+                            noise_floor = 1.0
+                        if rms_signal > 0.0:
+                            calculated_snr = max(0.0, float(20.0 * np.log10(rms_signal / noise_floor)))
+                        else:
+                            calculated_snr = 0.0
                     else:
                         calculated_snr = 0.0
                 except Exception as e:
@@ -6856,6 +6867,16 @@ def api_save_settings():
     except (ValueError, TypeError):
         ref_dist_val = 1.9
     save_setting("radar_snr_max_distance", ref_dist_val)
+    raw_air_abs = data.get("radar_air_absorption", 7.0)
+    try:
+        if isinstance(raw_air_abs, str):
+            raw_air_abs = raw_air_abs.replace(",", ".").strip()
+        air_abs_val = float(raw_air_abs) if raw_air_abs is not None else 7.0
+        if not math.isfinite(air_abs_val) or air_abs_val < 0.0:
+            air_abs_val = 7.0
+    except (ValueError, TypeError):
+        air_abs_val = 7.0
+    save_setting("radar_air_absorption", air_abs_val)
     save_setting("radar_snr_min", data.get("radar_snr_min", 5.0))
     if "radar_distance_species" in data:
         save_setting("radar_distance_species", str(data.get("radar_distance_species", "")).strip())
@@ -7481,7 +7502,7 @@ pushover_last_sent = {}
 
 MAX_RADAR_ESTIMATED_DISTANCE_M = 3000.0
 
-def calculate_distance(snr, max_snr, reference_distance):
+def calculate_distance(snr, max_snr, reference_distance, air_absorption_db_per_km=7.0):
     try:
         snr_val = float(snr)
         max_snr_val = float(max_snr)
@@ -7490,13 +7511,67 @@ def calculate_distance(snr, max_snr, reference_distance):
             ref_dist_val = 1.9
         if not math.isfinite(snr_val) or not math.isfinite(max_snr_val):
             return None
-        exponent = (max_snr_val - snr_val) / 20.0
-        if exponent > 20.0:
+
+        try:
+            alpha = float(air_absorption_db_per_km) if air_absorption_db_per_km is not None else 7.0
+            if not math.isfinite(alpha) or alpha < 0.0:
+                alpha = 7.0
+        except (ValueError, TypeError):
+            alpha = 7.0
+
+        delta_l = max_snr_val - snr_val
+
+        # Ohne Luftabsorption (alpha == 0): Exakt bisherige Kugelwellen-Formel
+        if alpha == 0.0:
+            exponent = delta_l / 20.0
+            if exponent > 20.0:
+                return MAX_RADAR_ESTIMATED_DISTANCE_M
+            dist = ref_dist_val * (10.0 ** exponent)
+            if not math.isfinite(dist):
+                return MAX_RADAR_ESTIMATED_DISTANCE_M
+            return min(dist, MAX_RADAR_ESTIMATED_DISTANCE_M)
+
+        # Mit Luftabsorption: delta_l = 20 * log10(d / d_ref) + (alpha / 1000) * (d - d_ref)
+        alpha_per_m = alpha / 1000.0
+
+        def loss_at(d):
+            return 20.0 * math.log10(d / ref_dist_val) + alpha_per_m * (d - ref_dist_val)
+
+        # Obergrenze 3000 m vorab prüfen (f(d) ist streng monoton steigend für d > 0)
+        if loss_at(MAX_RADAR_ESTIMATED_DISTANCE_M) <= delta_l:
             return MAX_RADAR_ESTIMATED_DISTANCE_M
-        dist = ref_dist_val * (10.0 ** exponent)
-        if not math.isfinite(dist):
-            return MAX_RADAR_ESTIMATED_DISTANCE_M
-        return min(dist, MAX_RADAR_ESTIMATED_DISTANCE_M)
+
+        if delta_l == 0.0:
+            return min(ref_dist_val, MAX_RADAR_ESTIMATED_DISTANCE_M)
+
+        if delta_l > 0.0:
+            lo = ref_dist_val
+            hi = MAX_RADAR_ESTIMATED_DISTANCE_M
+            exponent = delta_l / 20.0
+            if exponent < 20.0:
+                spherical_hi = ref_dist_val * (10.0 ** exponent)
+                if math.isfinite(spherical_hi) and spherical_hi > lo:
+                    hi = min(hi, spherical_hi)
+        else:
+            hi = min(ref_dist_val, MAX_RADAR_ESTIMATED_DISTANCE_M)
+            min_d = 1e-6
+            if loss_at(min_d) >= delta_l:
+                return min_d
+            lo = min_d
+            exponent = delta_l / 20.0
+            if exponent > -20.0:
+                spherical_lo = ref_dist_val * (10.0 ** exponent)
+                if math.isfinite(spherical_lo) and min_d < spherical_lo < hi and loss_at(spherical_lo) <= delta_l:
+                    lo = spherical_lo
+
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if loss_at(mid) < delta_l:
+                lo = mid
+            else:
+                hi = mid
+
+        return min(0.5 * (lo + hi), MAX_RADAR_ESTIMATED_DISTANCE_M)
     except OverflowError:
         return MAX_RADAR_ESTIMATED_DISTANCE_M
     except (ValueError, TypeError):
@@ -8749,6 +8824,13 @@ def api_top_species():
             radar_snr_max_distance = 1.9
     except (ValueError, TypeError):
         radar_snr_max_distance = 1.9
+    try:
+        raw_air_abs = s.get("radar_air_absorption", 7.0)
+        radar_air_absorption = float(raw_air_abs) if raw_air_abs is not None else 7.0
+        if not math.isfinite(radar_air_absorption) or radar_air_absorption < 0.0:
+            radar_air_absorption = 7.0
+    except (ValueError, TypeError):
+        radar_air_absorption = 7.0
     radar_distance_species = str(s.get("radar_distance_species", "")).strip()
     
     conn = sqlite3.connect(DB_FILE)
@@ -8832,7 +8914,7 @@ def api_top_species():
             is_sp_new_today = r[0] in new_species_today_set
             dist_match, _ = check_species_match(r[0], radar_distance_species, is_sp_new_today)
             if dist_match:
-                calc_d = calculate_distance(float(snr_val), radar_snr_max, radar_snr_max_distance)
+                calc_d = calculate_distance(float(snr_val), radar_snr_max, radar_snr_max_distance, radar_air_absorption)
                 if calc_d is not None and math.isfinite(calc_d):
                     est_dist = round(calc_d, 2)
 

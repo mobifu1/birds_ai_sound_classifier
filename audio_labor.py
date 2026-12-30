@@ -75,20 +75,25 @@ EXPORT_DIR = os.path.join(APP_DIR, "audio_labor_export")
 # ==============================================================================
 
 def calculate_snr_db(y_float, sr):
-    """Berechnet das Signal-Rausch-Verhältnis (SNR) analog zum Hauptsystem."""
+    """Berechnet das Ereignis-SNR (95. Perzentil der 100-ms-Fenster gegen 10. Perzentil Grundrauschen) analog zum Hauptsystem."""
     if y_float is None or len(y_float) == 0:
         return 0.0
     peak = float(np.max(np.abs(y_float)))
     if peak <= 1e-9:
         return 0.0
     scaled = y_float.astype(np.float32) * 32767.0
-    rms_signal = float(np.sqrt(np.mean(np.square(scaled))))
     window_size = max(1, int(sr // 10))
     windows = [scaled[i:i + window_size] for i in range(0, len(scaled), window_size)]
     rms_windows = [float(np.sqrt(np.mean(np.square(w)))) for w in windows if len(w) > 0]
-    noise_floor = float(np.percentile(rms_windows, 10)) if rms_windows else 1.0
-    noise_floor = max(noise_floor, 1.0)
-    return float(20.0 * np.log10(max(rms_signal, 1e-9) / noise_floor))
+    if rms_windows:
+        rms_signal = float(np.percentile(rms_windows, 95))
+        noise_floor = max(float(np.percentile(rms_windows, 10)), 1.0)
+    else:
+        rms_signal = float(np.sqrt(np.mean(np.square(scaled))))
+        noise_floor = 1.0
+    if rms_signal <= 0.0:
+        return 0.0
+    return max(0.0, float(20.0 * np.log10(rms_signal / noise_floor)))
 
 
 def compute_fourier_spectrum(y_seg, sr):

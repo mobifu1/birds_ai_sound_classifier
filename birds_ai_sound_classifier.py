@@ -32,10 +32,18 @@ from waitress import serve
 import librosa
 import librosa.display
 
-# BirdNET V3.0.0 Modell-Konfiguration
+# BirdNET V3.0.0 & V2.4-Fallback Modell-Konfiguration
 LOCAL_MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model")
-BIRDNET_V3_MODEL_PATH = os.path.join(LOCAL_MODEL_DIR, "BirdNET+_V3.0_Global_12K_FP32.tflite")
-BIRDNET_V3_LABELS_PATH = os.path.join(LOCAL_MODEL_DIR, "BirdNET+_V3.0_Global_12K_Labels.csv")
+os.makedirs(LOCAL_MODEL_DIR, exist_ok=True)
+BIRDNET_V3_MODEL_FILENAME = "BirdNET+_V3.0_Global_12K_FP32.tflite"
+BIRDNET_V3_LABELS_FILENAME = "BirdNET+_V3.0_Global_12K_Labels.csv"
+BIRDNET_V3_MODEL_PATH = os.path.join(LOCAL_MODEL_DIR, BIRDNET_V3_MODEL_FILENAME)
+BIRDNET_V3_LABELS_PATH = os.path.join(LOCAL_MODEL_DIR, BIRDNET_V3_LABELS_FILENAME)
+BIRDNET_V3_MODEL_MIN_BYTES = 100 * 1024 * 1024   # Mind. 100 MB (FP32 ist ~328 MB)
+BIRDNET_V3_LABELS_MIN_BYTES = 1 * 1024 * 1024    # Mind. 1 MB (CSV ist ~7,6 MB)
+BIRDNET_V3_ZENODO_RECORD_ID = "24362980"
+BIRDNET_V24_MODEL_FILENAME = "BirdNET_GLOBAL_6K_V2.4_Model_FP32.tflite"
+BIRDNET_V24_LABELS_FILENAME = "BirdNET_GLOBAL_6K_V2.4_Labels.txt"
 BIRDNET_MODEL_VERSION = "V3.0.0"
 BIRDNET_MODEL_RATE = 32000  # BirdNET V3.0.0 Inferenz-Abtastrate (32 kHz)
 BIRDWEATHER_ALGORITHM = "3p0"
@@ -44,7 +52,7 @@ BIRDWEATHER_ALGORITHM = "3p0"
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V2.0.0-RC1"
+APP_VERSION = "V2.0.0-RC2"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -69,6 +77,8 @@ os.makedirs(AUDIO_DIR, exist_ok=True)
 os.makedirs(WAITING_DIR, exist_ok=True)
 os.makedirs(BIRDWEATHER_QUEUE_DIR, exist_ok=True)
 TEMP_WAV = os.path.join(AUDIO_DIR, "temp.wav")
+import tempfile
+MODEL_RUNTIME_STATUS_FILE = os.path.join(tempfile.gettempdir(), "birds_ai_model_runtime_status.json")
 
 
 app = Flask(__name__)
@@ -83,6 +93,7 @@ shared_audio_level_global = None
 shared_queue_length_global = None
 shared_waterfall_global = None
 monitor_running_event = None
+reload_analyzer_event = None
 monitor_process = None
 zc = None
 zc_info = None
@@ -340,6 +351,50 @@ def _create_tflite_interpreter(model_path, num_threads=4):
         warnings.simplefilter("ignore")
         return tf.lite.Interpreter(model_path=model_path, num_threads=num_threads)
 
+def is_valid_v3_labels_csv_file(path):
+    """Prüft, ob eine gültige BirdNET V3.0 Labels-CSV vorliegt (kein LFS-Pointer / kein HTML-Fehler)."""
+    try:
+        if not path or not os.path.isfile(path):
+            return False, "Label-Datei (CSV) fehlt im Ordner 'model/'."
+        fsize = os.path.getsize(path)
+        if fsize < 1024:
+            with open(path, "rb") as f:
+                head = f.read(128)
+            if b"git-lfs" in head:
+                return False, "Label-Datei ist nur ein Git-LFS-Zeiger (echte CSV muss geladen werden)."
+            return False, f"Label-Datei zu klein ({fsize} Bytes)."
+        if fsize < BIRDNET_V3_LABELS_MIN_BYTES:
+            return False, f"Label-Datei unvollständig ({fsize / (1024*1024):.1f} MB)."
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            first_line = f.readline().strip()
+        if "scientific_name" not in first_line or "taxon_group" not in first_line:
+            return False, "Ungültiger CSV-Header in Label-Datei."
+        return True, ""
+    except Exception as e:
+        return False, f"Fehler beim Prüfen der Label-Datei: {e}"
+
+def is_valid_v3_tflite_file(path):
+    """Prüft, ob eine gültige BirdNET V3.0 TFLite-Modelldatei vorliegt (TFL3-Header & Mindestgröße)."""
+    try:
+        if not path or not os.path.isfile(path):
+            return False, "Modelldatei (.tflite) fehlt im Ordner 'model/'."
+        fsize = os.path.getsize(path)
+        if fsize < 1024:
+            with open(path, "rb") as f:
+                head = f.read(128)
+            if b"git-lfs" in head:
+                return False, "Modelldatei ist nur ein Git-LFS-Zeiger (328-MB-Modell muss geladen werden)."
+            return False, f"Modelldatei zu klein ({fsize} Bytes)."
+        if fsize < BIRDNET_V3_MODEL_MIN_BYTES:
+            return False, f"Modelldatei unvollständig ({fsize / (1024*1024):.1f} MB statt ~328 MB)."
+        with open(path, "rb") as f:
+            magic = f.read(16)
+        if len(magic) < 8 or magic[4:8] != b"TFL3":
+            return False, "Ungültiges Dateiformat (kein TFLite TFL3-Header)."
+        return True, ""
+    except Exception as e:
+        return False, f"Fehler beim Prüfen der Modelldatei: {e}"
+
 def _find_v3_labels_csv_path():
     if os.path.exists(BIRDNET_V3_LABELS_PATH):
         return BIRDNET_V3_LABELS_PATH
@@ -354,89 +409,205 @@ def _find_v3_model_tflite_path():
         return BIRDNET_V3_MODEL_PATH
     if os.path.exists(LOCAL_MODEL_DIR):
         for fname in sorted(os.listdir(LOCAL_MODEL_DIR)):
-            if fname.lower().endswith(".tflite") and "geomodel" not in fname.lower() and "mdata" not in fname.lower():
+            fl = fname.lower()
+            if fl.endswith(".tflite") and "v2.4" not in fl and "geomodel" not in fl and "mdata" not in fl:
                 return os.path.join(LOCAL_MODEL_DIR, fname)
     return BIRDNET_V3_MODEL_PATH
 
-def load_v3_aves_catalog():
-    """Lädt und cached BirdNET+_V3.0_Global_12K_Labels.csv (gefiltert auf taxon_group == 'Aves')."""
+def _find_v24_model_and_labels():
+    """Sucht vorhandene BirdNET-V2.4-Dateien zuerst im lokalen Ordner 'model/' und danach im installierten Paket 'birdnetlib'."""
+    candidates = [
+        (
+            os.path.join(LOCAL_MODEL_DIR, BIRDNET_V24_MODEL_FILENAME),
+            os.path.join(LOCAL_MODEL_DIR, BIRDNET_V24_LABELS_FILENAME),
+            "model/"
+        )
+    ]
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("birdnetlib")
+        if spec and spec.origin:
+            bdir = os.path.join(os.path.dirname(spec.origin), "models", "analyzer")
+            candidates.append((
+                os.path.join(bdir, BIRDNET_V24_MODEL_FILENAME),
+                os.path.join(bdir, BIRDNET_V24_LABELS_FILENAME),
+                "birdnetlib"
+            ))
+    except Exception:
+        pass
+
+    for m_path, l_path, src_tag in candidates:
+        try:
+            if (
+                os.path.isfile(m_path)
+                and os.path.getsize(m_path) > 10 * 1024 * 1024
+                and os.path.isfile(l_path)
+                and os.path.getsize(l_path) > 50 * 1024
+            ):
+                return m_path, l_path, src_tag
+        except Exception:
+            continue
+    return None, None, None
+
+def invalidate_v3_catalog_cache():
     global _v3_catalog_cache
-    if _v3_catalog_cache is not None:
-        return _v3_catalog_cache
     with _v3_catalog_lock:
-        if _v3_catalog_cache is not None:
+        _v3_catalog_cache = None
+
+def load_v3_aves_catalog():
+    """Lädt und cached BirdNET+_V3.0_Global_12K_Labels.csv (mit automatischem Fallback auf V2.4 Labels.txt, falls CSV noch heruntergeladen wird)."""
+    global _v3_catalog_cache
+    csv_path = _find_v3_labels_csv_path()
+    csv_ok, _ = is_valid_v3_labels_csv_file(csv_path)
+
+    if _v3_catalog_cache is not None:
+        if not (_v3_catalog_cache.get("is_fallback_v24") and csv_ok):
             return _v3_catalog_cache
 
-        csv_path = _find_v3_labels_csv_path()
-        if not os.path.exists(csv_path):
-            raise FileNotFoundError(f"BirdNET V3.0 Label-Datei nicht gefunden: {csv_path}")
+    with _v3_catalog_lock:
+        if _v3_catalog_cache is not None:
+            if not (_v3_catalog_cache.get("is_fallback_v24") and csv_ok):
+                return _v3_catalog_cache
 
-        raw_rows = []
-        max_ix = -1
-        with open(csv_path, "r", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                ix = int(row["ix"])
-                if ix > max_ix:
-                    max_ix = ix
-                raw_rows.append((ix, row))
+        if csv_ok:
+            raw_rows = []
+            max_ix = -1
+            with open(csv_path, "r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    ix = int(row["ix"])
+                    if ix > max_ix:
+                        max_ix = ix
+                    raw_rows.append((ix, row))
 
-        num_classes = max_ix + 1
-        all_entries = [None] * num_classes
-        aves_mask = np.zeros(num_classes, dtype=bool)
+            num_classes = max_ix + 1
+            all_entries = [None] * num_classes
+            aves_mask = np.zeros(num_classes, dtype=bool)
+            aves_entries = []
+            by_common_lower = {}
+            by_sci_lower = {}
+            by_de_lower = {}
+            api_labels_list = []
+            api_labels_de = {}
+
+            for ix, row in raw_rows:
+                sci = (row.get("scientific_name") or "").strip()
+                com = (row.get("common_name") or row.get("common_name_en") or "").strip()
+                de = (row.get("common_name_de") or "").strip()
+                tg = (row.get("taxon_group") or "").strip()
+                lbl = f"{sci}_{com}" if sci and com else (com or sci)
+                entry = {
+                    "ix": ix,
+                    "birdnet_id": (row.get("birdnet_id") or "").strip(),
+                    "scientific_name": sci,
+                    "common_name": com,
+                    "common_name_de": de,
+                    "taxon_group": tg,
+                    "ebird_code": (row.get("ebird_code") or "").strip(),
+                    "label": lbl
+                }
+                all_entries[ix] = entry
+                if tg == "Aves":
+                    aves_mask[ix] = True
+                    aves_entries.append(entry)
+                    api_labels_list.append(lbl)
+                    if de:
+                        api_labels_de[lbl] = de
+                        by_de_lower.setdefault(de.lower(), entry)
+                    if com:
+                        by_common_lower[com.lower()] = entry
+                        by_common_lower[com.lower().replace("-", " ")] = entry
+                    if sci:
+                        by_sci_lower[sci.lower()] = entry
+
+            for v24_en, v30_en in V24_TO_V30_EN_MAP.items():
+                target = by_common_lower.get(v30_en.lower())
+                if target is not None:
+                    by_common_lower.setdefault(v24_en.lower(), target)
+                    by_common_lower.setdefault(v24_en.lower().replace("-", " "), target)
+            for v24_sci, v30_sci in V24_TO_V30_SCI_MAP.items():
+                target = by_sci_lower.get(v30_sci.lower())
+                if target is not None:
+                    by_sci_lower.setdefault(v24_sci.lower(), target)
+
+            _v3_catalog_cache = {
+                "csv_path": csv_path,
+                "is_fallback_v24": False,
+                "num_classes": num_classes,
+                "all_entries": all_entries,
+                "aves_mask": aves_mask,
+                "aves_entries": aves_entries,
+                "by_common_lower": by_common_lower,
+                "by_sci_lower": by_sci_lower,
+                "by_de_lower": by_de_lower,
+                "api_labels_list": api_labels_list,
+                "api_labels_de": api_labels_de
+            }
+            return _v3_catalog_cache
+
+        # Fallback: V2.4 Labels.txt nutzen, damit Web-UI & APIs auch ohne V3.0-CSV sofort funktionieren
+        _, v24_labels_path, _ = _find_v24_model_and_labels()
+        if not v24_labels_path:
+            raise FileNotFoundError(f"Weder BirdNET V3.0 Labels ({csv_path}) noch V2.4 Fallback-Labels gefunden.")
+
+        all_entries = []
         aves_entries = []
         by_common_lower = {}
         by_sci_lower = {}
         by_de_lower = {}
         api_labels_list = []
         api_labels_de = {}
+        raw_dict = load_dictionary()
+        en_to_de = {}
+        for dk, dv in raw_dict.items():
+            tr = dv.get("translation", "") if isinstance(dv, dict) else str(dv)
+            if str(tr).strip():
+                en_to_de[dk.lower()] = str(tr).strip()
+                v24_alias = V30_TO_V24_EN_MAP.get(dk)
+                if v24_alias:
+                    en_to_de[v24_alias.lower()] = str(tr).strip()
 
-        for ix, row in raw_rows:
-            sci = (row.get("scientific_name") or "").strip()
-            com = (row.get("common_name") or row.get("common_name_en") or "").strip()
-            de = (row.get("common_name_de") or "").strip()
-            tg = (row.get("taxon_group") or "").strip()
-            lbl = f"{sci}_{com}" if sci and com else (com or sci)
+        with open(v24_labels_path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+
+        for ix, ln in enumerate(lines):
+            parts = ln.split("_", 1)
+            sci = parts[0].strip() if len(parts) > 1 else ""
+            com = parts[1].strip() if len(parts) > 1 else ln
+            de = en_to_de.get(com.lower(), "")
             entry = {
                 "ix": ix,
-                "birdnet_id": (row.get("birdnet_id") or "").strip(),
+                "birdnet_id": "",
                 "scientific_name": sci,
                 "common_name": com,
                 "common_name_de": de,
-                "taxon_group": tg,
-                "ebird_code": (row.get("ebird_code") or "").strip(),
-                "label": lbl
+                "taxon_group": "Aves",
+                "ebird_code": "",
+                "label": ln
             }
-            all_entries[ix] = entry
-            if tg == "Aves":
-                aves_mask[ix] = True
-                aves_entries.append(entry)
-                api_labels_list.append(lbl)
-                if de:
-                    api_labels_de[lbl] = de
-                    by_de_lower.setdefault(de.lower(), entry)
-                if com:
-                    by_common_lower[com.lower()] = entry
-                    by_common_lower[com.lower().replace("-", " ")] = entry
-                if sci:
-                    by_sci_lower[sci.lower()] = entry
-
-        # Legacy V2.4-Synonyme ergänzen (nur falls Ziel in V3.0 Aves existiert)
-        for v24_en, v30_en in V24_TO_V30_EN_MAP.items():
-            target = by_common_lower.get(v30_en.lower())
-            if target is not None:
-                by_common_lower.setdefault(v24_en.lower(), target)
-                by_common_lower.setdefault(v24_en.lower().replace("-", " "), target)
-        for v24_sci, v30_sci in V24_TO_V30_SCI_MAP.items():
-            target = by_sci_lower.get(v30_sci.lower())
-            if target is not None:
-                by_sci_lower.setdefault(v24_sci.lower(), target)
+            all_entries.append(entry)
+            aves_entries.append(entry)
+            api_labels_list.append(ln)
+            if de:
+                api_labels_de[ln] = de
+                by_de_lower.setdefault(de.lower(), entry)
+            if com:
+                by_common_lower[com.lower()] = entry
+                by_common_lower[com.lower().replace("-", " ")] = entry
+                if com in V24_TO_V30_EN_MAP:
+                    v3_c = V24_TO_V30_EN_MAP[com]
+                    by_common_lower.setdefault(v3_c.lower(), entry)
+            if sci:
+                by_sci_lower[sci.lower()] = entry
+                if sci in V24_TO_V30_SCI_MAP:
+                    by_sci_lower.setdefault(V24_TO_V30_SCI_MAP[sci].lower(), entry)
 
         _v3_catalog_cache = {
-            "csv_path": csv_path,
-            "num_classes": num_classes,
+            "csv_path": v24_labels_path,
+            "is_fallback_v24": True,
+            "num_classes": len(all_entries),
             "all_entries": all_entries,
-            "aves_mask": aves_mask,
+            "aves_mask": np.ones(len(all_entries), dtype=bool),
             "aves_entries": aves_entries,
             "by_common_lower": by_common_lower,
             "by_sci_lower": by_sci_lower,
@@ -598,10 +769,26 @@ def get_geo_model_adapter():
 class BirdNetV3Analyzer:
     """Natives TFLite-Inferenzmodul für BirdNET+ V3.0 Global 12K (32 kHz Input, reine Aves-Auswertung)."""
     def __init__(self, model_path=None, num_threads=None):
-        self.catalog = load_v3_aves_catalog()
+        csv_path = _find_v3_labels_csv_path()
+        csv_ok, csv_err = is_valid_v3_labels_csv_file(csv_path)
+        if not csv_ok:
+            raise FileNotFoundError(csv_err)
+
         self.model_path = model_path or _find_v3_model_tflite_path()
-        if not os.path.exists(self.model_path):
-            raise FileNotFoundError(f"BirdNET V3.0 Modell-Datei nicht gefunden: {self.model_path}")
+        tf_ok, tf_err = is_valid_v3_tflite_file(self.model_path)
+        if not tf_ok:
+            raise FileNotFoundError(tf_err)
+
+        self.catalog = load_v3_aves_catalog()
+        if self.catalog.get("is_fallback_v24"):
+            invalidate_v3_catalog_cache()
+            self.catalog = load_v3_aves_catalog()
+
+        self.active_model_version = "V3.0.0"
+        self.birdweather_algorithm = "3p0"
+        self.is_fallback = False
+        self.fallback_reason = ""
+        self.species_count = len(self.catalog["aves_entries"])
 
         self.target_samples = int(BIRDNET_MODEL_RATE * RECORD_SECONDS)  # 96.000 Samples @ 32 kHz (3.0 s)
         threads = num_threads or max(1, min(8, (os.cpu_count() or 4)))
@@ -695,6 +882,673 @@ class BirdNetV3Analyzer:
         return valid_detections, all_detections, geo_lookup
 
 
+class BirdNetV24FallbackAnalyzer:
+    """Kompatibler BirdNET-V2.4-Fallback-Analyzer (nutzt lokale V2.4-Dateien oder das in birdnetlib enthaltene V2.4-Modell)."""
+    def __init__(self, reason=""):
+        _ensure_keras_home_accessible()
+        m_path, l_path, src_tag = _find_v24_model_and_labels()
+        if not m_path or not l_path:
+            raise FileNotFoundError("Kein BirdNET V2.4 Fallback-Modell gefunden.")
+
+        import birdnetlib.analyzer
+        from birdnetlib.analyzer import Analyzer as LegacyAnalyzer
+        from birdnetlib import RecordingBuffer as LegacyRecordingBuffer
+
+        birdnetlib.analyzer.MODEL_PATH = m_path
+        birdnetlib.analyzer.LABEL_PATH = l_path
+        self._LegacyRecordingBuffer = LegacyRecordingBuffer
+        self._lock = threading.Lock()
+        with open(os.devnull, "w") as f_null, contextlib.redirect_stdout(f_null), contextlib.redirect_stderr(f_null):
+            self._bnet_analyzer = LegacyAnalyzer()
+
+        self.geo_adapter = get_geo_model_adapter()
+        self.active_model_version = "V2.4"
+        self.birdweather_algorithm = "2p4"
+        self.is_fallback = True
+        self.fallback_reason = str(reason or "").strip()
+        self.fallback_source = src_tag
+        self.species_count = 6522
+
+    def analyze_audio(self, raw_pcm_int16_bytes, sr=RATE, lat=-1.0, lon=-1.0, dt=None, min_conf=MIN_CONFIDENCE, occ_thresh=0.03):
+        if dt is None:
+            dt = datetime.datetime.now()
+        audio_f32 = np.frombuffer(raw_pcm_int16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if int(sr) != 48000 and len(audio_f32) > 0:
+            g = math.gcd(48000, int(sr))
+            audio_48k = signal.resample_poly(audio_f32, 48000 // g, int(sr) // g).astype(np.float32)
+        else:
+            audio_48k = audio_f32
+
+        with self._lock:
+            rec = self._LegacyRecordingBuffer(
+                self._bnet_analyzer,
+                audio_48k,
+                48000,
+                lat=lat,
+                lon=lon,
+                date=dt,
+                min_conf=float(min_conf),
+                filter_threshold=float(occ_thresh)
+            )
+            with open(os.devnull, "w") as f_null, contextlib.redirect_stdout(f_null), contextlib.redirect_stderr(f_null):
+                rec.analyze()
+
+        geo_filter_active = (
+            lat is not None and lon is not None
+            and not (float(lat) == -1.0 and float(lon) == -1.0)
+        )
+        geo_lookup = self.geo_adapter.predict(lat, lon, dt=dt) if geo_filter_active else None
+
+        valid_labels = {d.get("label") for d in (rec.detections or [])}
+        valid_detections = []
+        all_detections = []
+
+        if hasattr(rec, "detection_list") and rec.detection_list:
+            for raw_d in rec.detection_list:
+                conf_val = float(raw_d.confidence)
+                if conf_val < float(min_conf):
+                    continue
+                lbl = str(getattr(raw_d, "label", ""))
+                parts = lbl.split("_", 1)
+                sci = getattr(raw_d, "scientific_name", "") or (parts[0] if len(parts) > 1 else "")
+                com_raw = getattr(raw_d, "common_name", "") or (parts[1] if len(parts) > 1 else lbl)
+                com_canon = canonicalize_v3_eng_name(com_raw)
+                geo_p = geo_lookup.get_prob(com_canon, sci) if geo_lookup is not None else 1.0
+                det_dict = {
+                    "common_name": com_canon,
+                    "scientific_name": V24_TO_V30_SCI_MAP.get(sci, sci),
+                    "common_name_de": "",
+                    "label": lbl,
+                    "confidence": conf_val,
+                    "geo_prob": float(geo_p),
+                    "start_time": 0.0,
+                    "end_time": float(RECORD_SECONDS)
+                }
+                all_detections.append(det_dict)
+                if lbl in valid_labels:
+                    valid_detections.append(det_dict)
+        else:
+            for d in (rec.detections or []):
+                sci = d.get("scientific_name", "")
+                com_canon = canonicalize_v3_eng_name(d.get("common_name", ""))
+                geo_p = geo_lookup.get_prob(com_canon, sci) if geo_lookup is not None else 1.0
+                det_dict = {
+                    "common_name": com_canon,
+                    "scientific_name": V24_TO_V30_SCI_MAP.get(sci, sci),
+                    "common_name_de": "",
+                    "label": d.get("label", f"{sci}_{com_canon}"),
+                    "confidence": float(d.get("confidence", 0.0)),
+                    "geo_prob": float(geo_p),
+                    "start_time": 0.0,
+                    "end_time": float(RECORD_SECONDS)
+                }
+                all_detections.append(det_dict)
+                valid_detections.append(det_dict)
+
+        return valid_detections, all_detections, geo_lookup
+
+
+def write_model_runtime_status(active_analyzer, error_detail=""):
+    """Schreibt den aktuell im Audio-Prozess geladenen KI-Modell-Status persistent für das Web-Dashboard."""
+    try:
+        os.makedirs(os.path.dirname(MODEL_RUNTIME_STATUS_FILE), exist_ok=True)
+        if active_analyzer is not None:
+            payload = {
+                "active_model": getattr(active_analyzer, "active_model_version", "Unbekannt"),
+                "birdweather_algorithm": getattr(active_analyzer, "birdweather_algorithm", BIRDWEATHER_ALGORITHM),
+                "fallback_active": bool(getattr(active_analyzer, "is_fallback", False)),
+                "fallback_reason": getattr(active_analyzer, "fallback_reason", "") or error_detail,
+                "species_count": int(getattr(active_analyzer, "species_count", 0)),
+                "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+        else:
+            payload = {
+                "active_model": "Nicht geladen",
+                "birdweather_algorithm": BIRDWEATHER_ALGORITHM,
+                "fallback_active": True,
+                "fallback_reason": error_detail or "Kein KI-Modell geladen.",
+                "species_count": 0,
+                "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+        tmp_p = MODEL_RUNTIME_STATUS_FILE + ".tmp"
+        with open(tmp_p, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp_p, MODEL_RUNTIME_STATUS_FILE)
+    except Exception:
+        pass
+
+def read_model_runtime_status():
+    try:
+        if os.path.isfile(MODEL_RUNTIME_STATUS_FILE):
+            with open(MODEL_RUNTIME_STATUS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    csv_ok, _ = is_valid_v3_labels_csv_file(_find_v3_labels_csv_path())
+    tf_ok, _ = is_valid_v3_tflite_file(_find_v3_model_tflite_path())
+    pref = str(load_settings().get("preferred_birdnet_model", "auto")).strip().lower()
+    if pref == "v2.4":
+        return {"active_model": "V2.4", "birdweather_algorithm": "2p4", "fallback_active": True, "fallback_reason": "Kompatibilitätsmodus BirdNET V2.4 in den Einstellungen gewählt.", "species_count": 6522}
+    if csv_ok and tf_ok:
+        return {"active_model": "V3.0.0", "birdweather_algorithm": "3p0", "fallback_active": False, "fallback_reason": "", "species_count": 9788}
+    return {"active_model": "V2.4", "birdweather_algorithm": "2p4", "fallback_active": True, "fallback_reason": "BirdNET V3.0 Modelldateien noch nicht vorhanden.", "species_count": 6522}
+
+def create_best_available_analyzer(preferred_mode=None):
+    """Lädt bevorzugt BirdNET V3.0.0 und fällt bei fehlenden Dateien oder inkompatibler Umgebung unterbrechungsfrei auf V2.4 zurück."""
+    if preferred_mode is None:
+        preferred_mode = str(load_settings().get("preferred_birdnet_model", "auto")).strip().lower()
+
+    if preferred_mode == "v2.4":
+        msg = "Manueller Kompatibilitätsmodus (BirdNET V2.4) in Einstellungen aktiv."
+        fb = BirdNetV24FallbackAnalyzer(reason=msg)
+        write_model_runtime_status(fb)
+        update_log("KI-Modell: BirdNET V2.4 (Kompatibilitätsmodus) aktiv.")
+        return fb
+
+    try:
+        v3 = BirdNetV3Analyzer()
+        write_model_runtime_status(v3)
+        update_log(f"KI-Modell: BirdNET V3.0.0 aktiv ({v3.species_count} Vogelarten, 32 kHz).")
+        return v3
+    except Exception as v3_err:
+        reason_str = str(v3_err)
+        print(f"Hinweis: BirdNET V3.0.0 konnte noch nicht geladen werden ({reason_str}). Wechsle auf sicheren V2.4-Fallback...")
+        try:
+            fb = BirdNetV24FallbackAnalyzer(reason=reason_str)
+            write_model_runtime_status(fb, error_detail=reason_str)
+            update_log(f"WARNUNG: BirdNET V3.0 nicht bereit ({reason_str}) -> Station läuft unterbrechungsfrei im BirdNET V2.4 Fallback-Modus weiter.")
+            return fb
+        except Exception as fb_err:
+            combined = f"V3.0 Fehler: {reason_str} | V2.4 Fallback Fehler: {fb_err}"
+            write_model_runtime_status(None, error_detail=combined)
+            update_log(f"KRITISCH: Weder BirdNET V3.0 noch V2.4 konnte geladen werden: {combined}")
+            raise
+
+
+# --- ZERO-TOUCH SELF-HEALING: AUTO-PIP, AUTO-MODEL-DOWNLOAD & DICTIONARY-MIGRATION ---
+_model_setup_lock = threading.Lock()
+_model_setup_state = {
+    "running": False,
+    "step": "idle",
+    "progress_pct": 0,
+    "downloaded_mb": 0.0,
+    "total_mb": 0.0,
+    "message": "",
+    "error": "",
+    "updated_at": ""
+}
+
+def _update_setup_state(**kwargs):
+    _model_setup_state.update(kwargs)
+    _model_setup_state["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+def count_legacy_v24_dictionary_keys():
+    try:
+        if not os.path.isfile(DICTIONARY_FILE):
+            return 0
+        with open(DICTIONARY_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return sum(1 for k in d.keys() if k in V24_TO_V30_EN_MAP)
+    except Exception:
+        return 0
+
+def auto_migrate_dictionary_to_v3():
+    """Migriert eine lokale V2.4-dictionary.json verlustfrei in-place auf BirdNET-V3.0-Keys (inkl. Backup unter backup_db/)."""
+    try:
+        if not os.path.isfile(DICTIONARY_FILE):
+            return {"migrated": 0, "backup": None}
+        with open(DICTIONARY_FILE, "r", encoding="utf-8") as f:
+            raw_dict = json.load(f)
+        if not isinstance(raw_dict, dict):
+            return {"migrated": 0, "backup": None}
+
+        legacy_keys = [k for k in raw_dict.keys() if k in V24_TO_V30_EN_MAP]
+        if not legacy_keys:
+            return {"migrated": 0, "backup": None}
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        backup_dir = os.path.join(base_dir, "backup_db")
+        os.makedirs(backup_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = os.path.join(backup_dir, f"dictionary_v24_backup_{ts}.json")
+        with open(backup_path, "w", encoding="utf-8") as bf:
+            json.dump(raw_dict, bf, ensure_ascii=True)
+
+        migrated_dict = {}
+        migrated_count = 0
+        for k, v in raw_dict.items():
+            new_k = V24_TO_V30_EN_MAP.get(k, k)
+            if new_k != k:
+                migrated_count += 1
+            if new_k not in migrated_dict:
+                migrated_dict[new_k] = v
+
+        sorted_migrated = dict(sorted(migrated_dict.items(), key=lambda item: item[0]))
+        tmp_path = DICTIONARY_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as wf:
+            json.dump(sorted_migrated, wf, ensure_ascii=True)
+        os.replace(tmp_path, DICTIONARY_FILE)
+        update_log(f"Wörterbuch automatisch auf BirdNET V3.0 migriert ({migrated_count} Artnamen angepasst, Backup: backup_db/{os.path.basename(backup_path)}).")
+        return {"migrated": migrated_count, "backup": backup_path}
+    except Exception as e:
+        update_log(f"Hinweis bei Wörterbuch-Migration: {e}")
+        return {"migrated": 0, "backup": None, "error": str(e)}
+
+def inspect_v3_environment():
+    """Prüft sämtliche System-, Paket-, Speicher- und Modellvoraussetzungen für BirdNET V3.0.0."""
+    import sys
+    import platform
+    import shutil
+
+    py_ver_str = platform.python_version()
+    py_ok = sys.version_info >= (3, 9)
+
+    ram_gb = None
+    ram_ok = True
+    try:
+        import psutil
+        ram_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
+        ram_ok = ram_gb >= 1.5
+    except Exception:
+        pass
+
+    csv_path = _find_v3_labels_csv_path()
+    tf_path = _find_v3_model_tflite_path()
+    csv_ok, csv_msg = is_valid_v3_labels_csv_file(csv_path)
+    tf_ok, tf_msg = is_valid_v3_tflite_file(tf_path)
+
+    free_mb = 0
+    disk_ok = True
+    try:
+        free_mb = int(shutil.disk_usage(LOCAL_MODEL_DIR).free / (1024 * 1024))
+        if not (csv_ok and tf_ok):
+            disk_ok = free_mb >= 500
+    except Exception:
+        pass
+
+    tflite_backend = None
+    tflite_ver = ""
+    packages_missing = []
+
+    for req_mod, pip_spec in (("scipy", "scipy>=1.7.0"), ("soundfile", "soundfile"), ("birdnetlib", "birdnetlib==0.18.1")):
+        try:
+            __import__(req_mod)
+        except ImportError:
+            packages_missing.append(pip_spec)
+
+    try:
+        import importlib.util
+        if importlib.util.find_spec("ai_edge_litert") is not None:
+            tflite_backend = "ai-edge-litert"
+        elif importlib.util.find_spec("tflite_runtime") is not None:
+            tflite_backend = "tflite-runtime"
+        elif importlib.util.find_spec("tensorflow") is not None:
+            import importlib.metadata
+            try:
+                tflite_ver = importlib.metadata.version("tensorflow")
+            except Exception:
+                tflite_ver = "installiert"
+            tflite_backend = f"tensorflow ({tflite_ver})"
+            # Prüfe Mindestversion >= 2.12 für moderne V3.0 TFLite-Operatoren
+            try:
+                ver_nums = [int(x) for x in tflite_ver.split(".")[:2] if x.isdigit()]
+                if len(ver_nums) >= 2 and tuple(ver_nums[:2]) < (2, 12):
+                    packages_missing.append("tensorflow>=2.15.0")
+            except Exception:
+                pass
+        else:
+            packages_missing.append("tensorflow>=2.15.0")
+    except Exception:
+        packages_missing.append("tensorflow>=2.15.0")
+
+    packages_ok = (tflite_backend is not None) and (len(packages_missing) == 0)
+    v24_m, _, v24_src = _find_v24_model_and_labels()
+    legacy_dict_count = count_legacy_v24_dictionary_keys()
+    runtime = read_model_runtime_status()
+    pref_mode = str(load_settings().get("preferred_birdnet_model", "auto")).strip().lower()
+
+    return {
+        "preferred_birdnet_model": pref_mode,
+        "runtime": runtime,
+        "setup": dict(_model_setup_state),
+        "v3_ready": bool(py_ok and ram_ok and packages_ok and csv_ok and tf_ok),
+        "checks": {
+            "python_ok": py_ok,
+            "python_version": py_ver_str,
+            "ram_ok": ram_ok,
+            "ram_gb": ram_gb,
+            "disk_ok": disk_ok,
+            "free_disk_mb": free_mb,
+            "packages_ok": packages_ok,
+            "tflite_backend": tflite_backend or "Fehlt",
+            "packages_missing": packages_missing,
+            "csv_ok": csv_ok,
+            "csv_msg": "Vorhanden (9.788 Vogelarten)" if csv_ok else csv_msg,
+            "tflite_ok": tf_ok,
+            "tflite_msg": f"Vorhanden ({os.path.getsize(tf_path) / (1024*1024):.1f} MB)" if tf_ok else tf_msg,
+            "dict_v3_ok": legacy_dict_count == 0,
+            "dict_legacy_count": legacy_dict_count,
+            "v24_fallback_available": v24_m is not None,
+            "v24_source": v24_src or ""
+        }
+    }
+
+def _run_auto_pip_install(packages):
+    """Installiert oder aktualisiert fehlende Python-Pakete vollautomatisch im aktuellen Interpreter."""
+    import sys
+    import subprocess
+    if not packages:
+        return True, ""
+    cmd = [
+        sys.executable, "-m", "pip", "install",
+        "--upgrade", "--disable-pip-version-check", "--no-input"
+    ] + list(packages)
+    kwargs = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "timeout": 600
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        update_log(f"Auto-Setup: Installiere/aktualisiere Python-Pakete ({', '.join(packages)})...")
+        proc = subprocess.run(cmd, **kwargs)
+        if proc.returncode == 0:
+            update_log(f"Auto-Setup: Python-Pakete erfolgreich eingerichtet ({', '.join(packages)}).")
+            return True, ""
+        tail = (proc.stdout or "")[-400:].strip()
+        return False, f"pip-Installation fehlgeschlagen (Code {proc.returncode}): {tail}"
+    except Exception as e:
+        return False, f"Automatische Paketinstallation fehlgeschlagen: {e}"
+
+def _build_v3_download_urls(filename):
+    """Erstellt priorisierte Download-Quellen (1. Eigene GitHub Releases, 2. GitHub Raw/LFS Media, 3. Offizielles BirdNET Zenodo-Archiv)."""
+    from urllib.parse import quote
+    enc_name = quote(filename, safe="")
+    urls = []
+
+    # 1. Dynamische Suche in GitHub Releases des Projekts (unterstützt bis 2 GB Release-Assets ohne LFS-Limit)
+    try:
+        r = requests.get(
+            "https://api.github.com/repos/mobifu1/birds_ai_sound_classifier/releases?per_page=10",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=10
+        )
+        if r.status_code == 200 and isinstance(r.json(), list):
+            for rel in r.json():
+                for asset in (rel.get("assets") or []):
+                    if asset.get("name") == filename and asset.get("browser_download_url"):
+                        urls.append(asset["browser_download_url"])
+    except Exception:
+        pass
+
+    urls.append(f"https://github.com/mobifu1/birds_ai_sound_classifier/releases/latest/download/{enc_name}")
+    urls.append(f"https://github.com/mobifu1/birds_ai_sound_classifier/releases/download/V2.0.0/{enc_name}")
+
+    # 2. GitHub Raw (ideal für 8-MB-CSV) & GitHub LFS Media
+    if filename.lower().endswith(".csv"):
+        urls.append(f"https://raw.githubusercontent.com/mobifu1/birds_ai_sound_classifier/main/model/{enc_name}")
+        urls.append(f"https://raw.githubusercontent.com/mobifu1/birds_ai_sound_classifier/dev_v3.0.0_model/model/{enc_name}")
+    else:
+        urls.append(f"https://media.githubusercontent.com/media/mobifu1/birds_ai_sound_classifier/main/model/{enc_name}")
+        urls.append(f"https://media.githubusercontent.com/media/mobifu1/birds_ai_sound_classifier/dev_v3.0.0_model/model/{enc_name}")
+
+    # 3. Offizielles BirdNET Zenodo-Archiv (DOI 10.5281/zenodo.24362980)
+    try:
+        zr = requests.get(f"https://zenodo.org/api/records/{BIRDNET_V3_ZENODO_RECORD_ID}", timeout=10)
+        if zr.status_code == 200:
+            for zf in (zr.json().get("files") or []):
+                if zf.get("key") == filename:
+                    zlink = (zf.get("links") or {}).get("self")
+                    if zlink:
+                        urls.append(zlink)
+    except Exception:
+        pass
+    urls.append(f"https://zenodo.org/records/{BIRDNET_V3_ZENODO_RECORD_ID}/files/{enc_name}?download=1")
+    urls.append(f"https://zenodo.org/records/{BIRDNET_V3_ZENODO_RECORD_ID}/files/{filename}?download=1")
+
+    # Duplikate unter Erhalt der Reihenfolge entfernen
+    deduped = []
+    seen = set()
+    for u in urls:
+        if u and u not in seen:
+            seen.add(u)
+            deduped.append(u)
+    return deduped
+
+def _download_v3_file_verified(filename, dst_path, validator_fn, expected_default_bytes, step_name, base_pct, span_pct):
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    part_path = dst_path + ".part"
+    urls = _build_v3_download_urls(filename)
+    last_err = "Keine erreichbare Download-Quelle gefunden."
+
+    for url in urls:
+        try:
+            if os.path.exists(part_path):
+                try:
+                    os.remove(part_path)
+                except Exception:
+                    pass
+
+            with requests.get(url, stream=True, headers={"User-Agent": "Mozilla/5.0"}, timeout=(15, 120)) as resp:
+                if resp.status_code != 200:
+                    last_err = f"HTTP {resp.status_code} bei {url}"
+                    continue
+
+                total_bytes = int(resp.headers.get("Content-Length") or 0) or expected_default_bytes
+                downloaded = 0
+                first_chunk_checked = False
+
+                with open(part_path, "wb") as out_f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                        if not chunk:
+                            continue
+                        if not first_chunk_checked:
+                            first_chunk_checked = True
+                            if chunk.startswith(b"version https://git-lfs") or chunk.lstrip().startswith(b"<!DOCTYPE html"):
+                                raise ValueError("Quelle lieferte LFS-Zeiger oder HTML-Seite statt Binärdatei.")
+                        out_f.write(chunk)
+                        downloaded += len(chunk)
+                        dl_mb = round(downloaded / (1024 * 1024), 1)
+                        tot_mb = round(max(total_bytes, downloaded) / (1024 * 1024), 1)
+                        ratio = min(1.0, downloaded / max(1, total_bytes))
+                        _update_setup_state(
+                            step=step_name,
+                            progress_pct=int(base_pct + ratio * span_pct),
+                            downloaded_mb=dl_mb,
+                            total_mb=tot_mb,
+                            message=f"Lade {filename} herunter ({dl_mb:.1f} / {tot_mb:.1f} MB)..."
+                        )
+
+            ok, err_msg = validator_fn(part_path)
+            if not ok:
+                last_err = err_msg
+                continue
+
+            os.replace(part_path, dst_path)
+            update_log(f"Auto-Setup: '{filename}' erfolgreich heruntergeladen und verifiziert.")
+            return True, ""
+        except Exception as e:
+            last_err = str(e)
+            continue
+        finally:
+            if os.path.exists(part_path):
+                try:
+                    os.remove(part_path)
+                except Exception:
+                    pass
+
+    return False, f"Download von '{filename}' fehlgeschlagen ({last_err})"
+
+def trigger_analyzer_reload():
+    invalidate_v3_catalog_cache()
+    if reload_analyzer_event is not None:
+        reload_analyzer_event.set()
+
+def _v3_auto_setup_worker(reason="manual", force_switch_to_auto=False):
+    try:
+        if force_switch_to_auto:
+            save_setting("preferred_birdnet_model", "auto")
+
+        _update_setup_state(
+            running=True,
+            step="checking_env",
+            progress_pct=5,
+            downloaded_mb=0.0,
+            total_mb=0.0,
+            error="",
+            message="Prüfe Python-Umgebung, Arbeitsspeicher und Speicherplatz..."
+        )
+        env = inspect_v3_environment()
+        chk = env["checks"]
+
+        if not chk["python_ok"]:
+            msg = f"Python {chk['python_version']} ist zu alt für BirdNET V3.0 (mind. Python 3.9/3.10 erforderlich). Station läuft sicher mit BirdNET V2.4 weiter."
+            _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+            update_log(f"Auto-Setup Hinweis: {msg}")
+            return
+
+        if not chk["ram_ok"]:
+            msg = f"Zu wenig Arbeitsspeicher ({chk['ram_gb']} GB RAM < 1.5 GB). Station bleibt zum Schutz der Stabilität auf BirdNET V2.4."
+            _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+            update_log(f"Auto-Setup Hinweis: {msg}")
+            return
+
+        if not chk["disk_ok"]:
+            msg = f"Zu wenig freier Festplattenspeicher ({chk['free_disk_mb']} MB frei, mind. 500 MB benötigt). Station läuft sicher mit BirdNET V2.4 weiter."
+            _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+            update_log(f"Auto-Setup Hinweis: {msg}")
+            return
+
+        # 1. Fehlende / veraltete Python-Pakete automatisch per pip installieren
+        if chk["packages_missing"]:
+            _update_setup_state(
+                step="installing_deps",
+                progress_pct=10,
+                message=f"Installiere benötigte Python-Pakete ({', '.join(chk['packages_missing'])})..."
+            )
+            pip_ok, pip_err = _run_auto_pip_install(chk["packages_missing"])
+            if not pip_ok:
+                msg = f"{pip_err} – Station läuft unterbrechungsfrei mit BirdNET V2.4 weiter."
+                _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+                update_log(f"Auto-Setup Warnung: {msg}")
+                return
+
+        # 2. BirdNET V3.0 Labels-CSV herunterladen, falls fehlend
+        csv_path = _find_v3_labels_csv_path()
+        csv_ok, _ = is_valid_v3_labels_csv_file(csv_path)
+        if not csv_ok:
+            dl_ok, dl_err = _download_v3_file_verified(
+                BIRDNET_V3_LABELS_FILENAME,
+                BIRDNET_V3_LABELS_PATH,
+                is_valid_v3_labels_csv_file,
+                8007144,
+                "downloading_csv",
+                15,
+                10
+            )
+            if not dl_ok:
+                msg = f"{dl_err} – Station läuft unterbrechungsfrei mit BirdNET V2.4 weiter."
+                _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+                update_log(f"Auto-Setup Warnung: {msg}")
+                return
+
+        # 3. BirdNET V3.0 TFLite-Modell (328 MB) herunterladen, falls fehlend
+        tf_path = _find_v3_model_tflite_path()
+        tf_ok, _ = is_valid_v3_tflite_file(tf_path)
+        if not tf_ok:
+            dl_ok, dl_err = _download_v3_file_verified(
+                BIRDNET_V3_MODEL_FILENAME,
+                BIRDNET_V3_MODEL_PATH,
+                is_valid_v3_tflite_file,
+                344136732,
+                "downloading_tflite",
+                25,
+                60
+            )
+            if not dl_ok:
+                msg = f"{dl_err} – Station läuft unterbrechungsfrei mit BirdNET V2.4 weiter."
+                _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+                update_log(f"Auto-Setup Warnung: {msg}")
+                return
+
+        # 4. TFLite-Interpreter Probe-Lauf (und automatisches TensorFlow-Upgrade, falls TFLite-Operatoren zu alt sind)
+        _update_setup_state(
+            step="verifying_model",
+            progress_pct=88,
+            message="Prüfe BirdNET V3.0.0 TFLite-Modellkompatibilität..."
+        )
+        try:
+            test_interp = _create_tflite_interpreter(_find_v3_model_tflite_path(), num_threads=2)
+            in_idx = test_interp.get_input_details()[0]["index"]
+            test_interp.resize_tensor_input(in_idx, [1, int(BIRDNET_MODEL_RATE * RECORD_SECONDS)])
+            test_interp.allocate_tensors()
+            del test_interp
+        except Exception as tf_load_err:
+            _update_setup_state(
+                step="installing_deps",
+                progress_pct=90,
+                message="Aktualisiere TensorFlow-Runtime für BirdNET V3.0 Operatoren..."
+            )
+            pip_ok, pip_err = _run_auto_pip_install(["tensorflow>=2.15.0"])
+            if not pip_ok:
+                msg = f"TFLite-Kompatibilitätsfehler ({tf_load_err}); TensorFlow-Update fehlgeschlagen ({pip_err}). Station bleibt sicher auf BirdNET V2.4."
+                _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+                update_log(f"Auto-Setup Warnung: {msg}")
+                return
+
+        # 5. Lokale dictionary.json verlustfrei auf V3.0-Artnamen migrieren (inkl. Backup)
+        _update_setup_state(
+            step="migrating_dict",
+            progress_pct=95,
+            message="Prüfe und migriere lokales Wörterbuch verlustfrei auf BirdNET V3.0..."
+        )
+        auto_migrate_dictionary_to_v3()
+
+        # 6. Laufenden Audio-Prozess live auf BirdNET V3.0.0 umschalten
+        _update_setup_state(
+            step="activating",
+            progress_pct=98,
+            message="Aktiviere BirdNET V3.0.0 im laufenden Audio-Prozess..."
+        )
+        trigger_analyzer_reload()
+        time.sleep(1.5)
+
+        _update_setup_state(
+            running=False,
+            step="completed",
+            progress_pct=100,
+            error="",
+            message="BirdNET V3.0.0 (Global 12K – 9.788 Vogelarten) ist vollständig eingerichtet und aktiv!"
+        )
+    except Exception as e:
+        msg = f"Unerwarteter Fehler beim Auto-Setup: {e}"
+        _update_setup_state(running=False, step="error", progress_pct=0, error=msg, message=msg)
+        update_log(msg)
+
+def start_v3_auto_setup_async(reason="manual", force_switch_to_auto=False):
+    with _model_setup_lock:
+        if _model_setup_state.get("running"):
+            return False, "Die automatische BirdNET-V3.0-Einrichtung läuft bereits im Hintergrund."
+        _update_setup_state(
+            running=True,
+            step="starting",
+            progress_pct=1,
+            downloaded_mb=0.0,
+            total_mb=0.0,
+            error="",
+            message="Starte automatische BirdNET-V3.0-Prüfung und Einrichtung..."
+        )
+        t = threading.Thread(
+            target=_v3_auto_setup_worker,
+            args=(reason, force_switch_to_auto),
+            daemon=True
+        )
+        t.start()
+        return True, "Automatische Einrichtung für BirdNET V3.0.0 wurde im Hintergrund gestartet."
+
+
 # Analyzer laden (wird im Hintergrundprozess initialisiert)
 analyzer = None
 
@@ -770,6 +1624,9 @@ def load_settings():
                 changed = True
             if "radar_distance_species" not in data:
                 data["radar_distance_species"] = ""
+                changed = True
+            if "preferred_birdnet_model" not in data:
+                data["preferred_birdnet_model"] = "auto"
                 changed = True
             if changed:
                 try:
@@ -942,7 +1799,9 @@ def resolve_eng_and_sci_name(species_de, eng_species="", scientific_name=""):
         eng_res = str(species_de or "").strip()
     return eng_res, sci_res
 
-def send_or_queue_birdweather(wav_path, eng_species, scientific_name, confidence, lat, lon, iso_time=None):
+def send_or_queue_birdweather(wav_path, eng_species, scientific_name, confidence, lat, lon, iso_time=None, bw_algorithm=None):
+    if not bw_algorithm:
+        bw_algorithm = read_model_runtime_status().get("birdweather_algorithm", BIRDWEATHER_ALGORITHM)
     bw_settings = load_birdweather_settings()
     birdweather_id = bw_settings.get("birdweather_id", "").strip()
     birdweather_active = bw_settings.get("birdweather_active", False)
@@ -974,7 +1833,7 @@ def send_or_queue_birdweather(wav_path, eng_species, scientific_name, confidence
                 'soundscapeEndTime': float(RECORD_SECONDS),
                 'commonName': eng_species,
                 'scientificName': scientific_name or '',
-                'algorithm': BIRDWEATHER_ALGORITHM,
+                'algorithm': bw_algorithm,
                 'confidence': float(confidence)
             }
             requests.post(det_url, json=det_data, timeout=10)
@@ -996,6 +1855,7 @@ def send_or_queue_birdweather(wav_path, eng_species, scientific_name, confidence
                     'lon': lon,
                     'eng_species': eng_species,
                     'scientific_name': scientific_name or '',
+                    'algorithm': bw_algorithm,
                     'confidence': float(confidence)
                 }
                 with open(json_path, 'w') as f:
@@ -1361,6 +2221,7 @@ class AudioMonitor:
         lat = det['lat']
         lon = det['lon']
         geo_prob = det.get('geo_prob', 0.0)
+        bw_algo = det.get('bw_algorithm', getattr(analyzer, 'birdweather_algorithm', BIRDWEATHER_ALGORITHM))
         settings = det['settings']
         
         update_log(f"Erkannt: {species} ({confidence:.0%}) | SNR: {calculated_snr:.1f}dB | Geo-Prob: {geo_prob*100:.2f}%")
@@ -1442,7 +2303,7 @@ class AudioMonitor:
                         'soundscapeEndTime': float(RECORD_SECONDS),
                         'commonName': eng_species,
                         'scientificName': best.get('scientific_name', ''),
-                        'algorithm': BIRDWEATHER_ALGORITHM,
+                        'algorithm': bw_algo,
                         'confidence': confidence
                     }
                     requests.post(det_url, json=det_data, timeout=10)
@@ -1463,6 +2324,7 @@ class AudioMonitor:
                         'lon': lon,
                         'eng_species': eng_species,
                         'scientific_name': best.get('scientific_name', ''),
+                        'algorithm': bw_algo,
                         'confidence': confidence
                     }
                     with open(json_path, 'w') as f:
@@ -1558,6 +2420,14 @@ class AudioMonitor:
         pending_detections = {}
         while self.running:
             try:
+                global analyzer
+                if reload_analyzer_event is not None and reload_analyzer_event.is_set():
+                    reload_analyzer_event.clear()
+                    try:
+                        analyzer = create_best_available_analyzer()
+                    except Exception as rel_err:
+                        update_log(f"Fehler beim Live-Umschalten des KI-Modells: {rel_err}")
+
                 # Wartet auf neues Audio-Paket (max 1 Sekunde, um while-Bedingung regelmäßig zu prüfen)
                 try:
                     raw_data = self.audio_queue.get(timeout=1.0)
@@ -1873,6 +2743,7 @@ class AudioMonitor:
                                     'lat': lat,
                                     'lon': lon,
                                     'geo_prob': geo_prob_val,
+                                    'bw_algorithm': getattr(analyzer, 'birdweather_algorithm', BIRDWEATHER_ALGORITHM),
                                     'settings': settings
                                 }
 
@@ -6041,6 +6912,18 @@ def api_save_settings():
         save_setting("birdweather_query_period", str(data.get("birdweather_query_period", "1_day")))
     if "birdweather_query_station_type" in data:
         save_setting("birdweather_query_station_type", str(data.get("birdweather_query_station_type", "all")))
+    prev_model_pref = str(load_settings().get("preferred_birdnet_model", "auto")).strip().lower()
+    if "preferred_birdnet_model" in data:
+        new_pref = str(data.get("preferred_birdnet_model", "auto")).strip().lower()
+        if new_pref not in ("auto", "v2.4"):
+            new_pref = "auto"
+        save_setting("preferred_birdnet_model", new_pref)
+        if new_pref != prev_model_pref:
+            trigger_analyzer_reload()
+            if new_pref == "auto":
+                env_now = inspect_v3_environment()
+                if not env_now.get("v3_ready"):
+                    start_v3_auto_setup_async(reason="settings_switch")
     if "bird_dictionary" in data:
         save_dictionary(data.get("bird_dictionary", {}))
     return jsonify({"msg": "Einstellungen gespeichert!"})
@@ -7073,17 +7956,35 @@ def api_status():
     hours = (uptime_seconds % 86400) // 3600
     uptime_str = f"{days}d {hours}h"
 
+    rt_status = read_model_runtime_status()
     return jsonify({
         "status": "Online (Mikrofon aktiv)" if (monitor_running_event.is_set() if monitor_running_event else False) else "Offline (Gestoppt)",
         "total_detections": total_count,
         "today_detections": today_count,
         "effective_occurrence_threshold": get_effective_occurrence_threshold(),
-        "uptime": uptime_str
+        "uptime": uptime_str,
+        "active_model": rt_status.get("active_model", BIRDNET_MODEL_VERSION),
+        "model_fallback_active": bool(rt_status.get("fallback_active", False))
     })
+
+@app.route('/api/model/environment_status')
+def api_model_environment_status():
+    try:
+        return jsonify({"success": True, **inspect_v3_environment()})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/model/auto_setup', methods=['POST'])
+def api_model_auto_setup():
+    s = load_settings()
+    if s.get('settings_password', '') == 'admin' and not session.get('authenticated'):
+        return jsonify({'success': False, 'msg': 'Nicht authentifiziert.'}), 401
+    started, msg = start_v3_auto_setup_async(reason="manual", force_switch_to_auto=True)
+    return jsonify({"success": True, "started": started, "msg": msg})
 
 @app.route('/api/check_model_update')
 def check_model_update():
-    current_version = BIRDNET_MODEL_VERSION
+    current_version = read_model_runtime_status().get("active_model", BIRDNET_MODEL_VERSION)
     try:
         import urllib.request
         import re
@@ -7724,26 +8625,34 @@ def api_live_audio():
     return abort(404)
 
 
-def run_audio_process(running_event, log_q, shared_al, shared_ql, shared_wf):
+def run_audio_process(running_event, log_q, shared_al, shared_ql, shared_wf, reload_event=None):
     global log_queue_global, shared_audio_level_global, shared_queue_length_global, shared_waterfall_global
-    global analyzer
-    
-    print(f"Initialisiere BirdNET {BIRDNET_MODEL_VERSION} Analyzer (Global 12K, 32 kHz)...")
-    analyzer = BirdNetV3Analyzer()
-    print(f"OK: BirdNET {BIRDNET_MODEL_VERSION} Analyzer bereit ({len(analyzer.catalog['aves_entries'])} Vogelarten aktiv).")
-    
+    global analyzer, reload_analyzer_event
+
     log_queue_global = log_q
     shared_audio_level_global = shared_al
     shared_queue_length_global = shared_ql
     shared_waterfall_global = shared_wf
-    
+    reload_analyzer_event = reload_event
+
+    print("Initialisiere KI-Modell (BirdNET V3.0.0 mit automatischem V2.4-Sicherheits-Fallback)...")
+    analyzer = create_best_available_analyzer()
+    print(f"OK: KI-Modell {analyzer.active_model_version} bereit ({analyzer.species_count} Arten aktiv).")
+
     monitor = AudioMonitor()
-    
+
     update_log("Audio-Prozess gestartet. Warte auf Start-Signal...")
-    
+
     was_running = False
-    
+
     while True:
+        if not was_running and reload_analyzer_event is not None and reload_analyzer_event.is_set():
+            reload_analyzer_event.clear()
+            try:
+                analyzer = create_best_available_analyzer()
+            except Exception as rel_err:
+                update_log(f"Fehler beim Nachladen des KI-Modells: {rel_err}")
+
         is_set = running_event.is_set()
         if is_set and not was_running:
             monitor.start()
@@ -7751,7 +8660,7 @@ def run_audio_process(running_event, log_q, shared_al, shared_ql, shared_wf):
         elif not is_set and was_running:
             monitor.stop()
             was_running = False
-            
+
         time.sleep(0.5)
 
 # --- CONTROL ROUTEN ---
@@ -8851,10 +9760,21 @@ if __name__ == '__main__':
     shared_queue_length_global = mp.Value('i', 0)
     shared_waterfall_global = mp.Array('f', WATERFALL_HEIGHT * max_bin)
     monitor_running_event = mp.Event()
-    
+    reload_analyzer_event = mp.Event()
+
     # Start log reader thread
     t = threading.Thread(target=log_reader_thread, daemon=True)
     t.start()
+
+    # Zero-Touch Migration beim Start: Falls V3.0-Dateien bereits vorhanden sind, lokales V2.4-Wörterbuch sofort migrieren
+    startup_pref = str(load_settings().get("preferred_birdnet_model", "auto")).strip().lower()
+    startup_env = inspect_v3_environment()
+    if startup_pref != "v2.4":
+        if startup_env.get("v3_ready"):
+            if not startup_env["checks"].get("dict_v3_ok", True):
+                auto_migrate_dictionary_to_v3()
+        else:
+            print("Zero-Touch Setup: BirdNET V3.0 Voraussetzungen/Modelldateien fehlen noch -> Starte mit sicherem V2.4-Fallback und richte V3.0 im Hintergrund ein...")
 
     # Start daily auto-update scheduler thread (02:00 AM check & install)
     t_auto_upd = threading.Thread(target=auto_update_scheduler_thread, daemon=True)
@@ -8863,17 +9783,23 @@ if __name__ == '__main__':
     # Start thread to report updated app version to community stats if changed
     t_comm_upd = threading.Thread(target=report_version_update_thread, daemon=True)
     t_comm_upd.start()
-    
-    # Start audio process
+
+    # Start audio process (läuft sofort an – entweder mit V3.0.0 oder unterbrechungsfrei mit V2.4-Fallback)
     monitor_process = mp.Process(target=run_audio_process, args=(
-        monitor_running_event, 
-        log_queue_global, 
-        shared_audio_level_global, 
-        shared_queue_length_global, 
-        shared_waterfall_global
+        monitor_running_event,
+        log_queue_global,
+        shared_audio_level_global,
+        shared_queue_length_global,
+        shared_waterfall_global,
+        reload_analyzer_event
     ))
     monitor_process.daemon = True
     monitor_process.start()
+
+    # Falls BirdNET V3.0 gewünscht ist, aber Pakete oder Modelldateien nach einem Update von V1.4.x noch fehlen:
+    # Vollautomatisch im Hintergrund nachladen und danach im laufenden Betrieb auf V3.0 umschalten!
+    if startup_pref != "v2.4" and not startup_env.get("v3_ready"):
+        start_v3_auto_setup_async(reason="startup_auto_upgrade")
     
     # Automatically start monitoring
     monitor_running_event.set()

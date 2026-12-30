@@ -130,10 +130,34 @@
         </div>
 
         <div class="section">
-            <h2>KI Modell</h2>
+            <h2>KI Modell &amp; Systemvoraussetzungen</h2>
             <div class="row">
-                <label>Aktuelles BirdNET Modell: <strong>V3.0.0 (Global 12K)</strong></label>
-                <button type="button" class="btn btn-blue" onclick="checkModelUpdate()" id="btn-check-update" style="width: auto; margin-top: 10px;">Auf neuere Version prüfen</button>
+                <div id="model-env-banner" style="padding: 12px 15px; border-radius: 6px; background: #1e3320; border-left: 4px solid #4CAF50; margin-bottom: 14px;">
+                    <div id="model-env-title" style="font-weight: bold; font-size: 1.02rem; color: #fff;">Prüfe aktives KI-Modell...</div>
+                    <div id="model-env-subtitle" style="font-size: 0.88rem; color: #ccc; margin-top: 4px;">Systemvoraussetzungen und Modelldateien werden geladen.</div>
+                </div>
+                <div id="model-env-checklist" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-bottom: 14px; font-size: 0.85rem;"></div>
+                <div id="model-setup-progress-box" style="display: none; background: #1a2327; border: 1px solid #37474f; border-radius: 6px; padding: 12px; margin-bottom: 14px;">
+                    <div style="display: flex; justify-content: space-between; font-size: 0.88rem; color: #fff; margin-bottom: 6px;">
+                        <span id="model-setup-msg">Automatische Einrichtung läuft...</span>
+                        <strong id="model-setup-pct">0%</strong>
+                    </div>
+                    <div style="width: 100%; height: 10px; background: #111; border-radius: 5px; overflow: hidden;">
+                        <div id="model-setup-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #4CAF50, #81C784); transition: width 0.3s ease;"></div>
+                    </div>
+                </div>
+                <label for="preferred_birdnet_model" style="display: block; margin-top: 6px;">Bevorzugter KI-Modell-Modus:<br><small>Bei „Automatisch“ lädt und nutzt die Station vollautomatisch BirdNET V3.0.0 und schaltet bei fehlenden Voraussetzungen unterbrechungsfrei auf V2.4 zurück.</small></label>
+                <select id="preferred_birdnet_model" style="width: 100%; padding: 10px; margin-top: 6px; border: 1px solid #444; border-radius: 5px; background: #1a1a1a; color: #fff; box-sizing: border-box;">
+                    <option value="auto" {% if s.get('preferred_birdnet_model', 'auto') != 'v2.4' %}selected{% endif %}>Automatisch – BirdNET V3.0.0 bevorzugen (mit automatischem V2.4-Sicherheits-Fallback)</option>
+                    <option value="v2.4" {% if s.get('preferred_birdnet_model', 'auto') == 'v2.4' %}selected{% endif %}>Kompatibilitätsmodus – Dauerhaft BirdNET V2.4 nutzen (für ältere / schwache PCs)</option>
+                </select>
+            </div>
+            <div class="row">
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px;">
+                    <button type="button" class="btn btn-green" onclick="runModelAutoSetup()" id="btn-auto-setup-model" style="width: auto;">🔧 BirdNET V3.0 &amp; Voraussetzungen automatisch einrichten</button>
+                    <button type="button" class="btn btn-blue" onclick="checkModelUpdate()" id="btn-check-update" style="width: auto;">Auf neuere Version prüfen</button>
+                </div>
+                <!-- check-update button moved into flex row above -->
                 <div id="model-update-result" style="margin-top: 15px; display: none; padding: 10px; border-radius: 5px;"></div>
             </div>
         </div>
@@ -1306,6 +1330,129 @@
             });
         }
 
+        let modelEnvPollTimer = null;
+
+        function refreshModelEnvironmentStatus() {
+            fetch('/api/model/environment_status')
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.success) return;
+                    const rt = data.runtime || {};
+                    const chk = data.checks || {};
+                    const st = data.setup || {};
+                    const banner = document.getElementById('model-env-banner');
+                    const titleEl = document.getElementById('model-env-title');
+                    const subEl = document.getElementById('model-env-subtitle');
+                    const listEl = document.getElementById('model-env-checklist');
+                    const progBox = document.getElementById('model-setup-progress-box');
+                    const progMsg = document.getElementById('model-setup-msg');
+                    const progPct = document.getElementById('model-setup-pct');
+                    const progBar = document.getElementById('model-setup-bar');
+                    const setupBtn = document.getElementById('btn-auto-setup-model');
+
+                    if (banner && titleEl && subEl) {
+                        if (!rt.fallback_active && rt.active_model === 'V3.0.0') {
+                            banner.style.background = '#1e3320';
+                            banner.style.borderLeft = '4px solid #4CAF50';
+                            titleEl.innerHTML = '🟢 Aktives KI-Modell: BirdNET V3.0.0 (Global 12K – ' + (rt.species_count || 9788) + ' Vogelarten)';
+                            subEl.innerText = 'Alle Systemvoraussetzungen sind erfüllt. 32-kHz-KI-Analyse und Aves-Filter laufen regulär.';
+                        } else {
+                            banner.style.background = '#3e2e14';
+                            banner.style.borderLeft = '4px solid #FF9800';
+                            titleEl.innerHTML = '🟡 Aktives KI-Modell: BirdNET ' + (rt.active_model || 'V2.4') + ' (Sicherheits- / Kompatibilitätsmodus – ' + (rt.species_count || 6522) + ' Arten)';
+                            const reasonTxt = st.running ? 'BirdNET V3.0.0 wird gerade automatisch im Hintergrund eingerichtet...' : (rt.fallback_reason || 'BirdNET V3.0.0 ist noch nicht eingerichtet.');
+                            subEl.innerText = 'Die Station läuft unterbrechungsfrei weiter. Hinweis: ' + reasonTxt;
+                        }
+                    }
+
+                    if (listEl) {
+                        const badge = (ok, label, detail) => {
+                            const icon = ok ? '✔' : '⚠';
+                            const col = ok ? '#81c784' : '#ffb74d';
+                            return `<div style="background:#181818; border:1px solid #333; border-radius:5px; padding:8px 10px;">
+                                <div style="color:${col}; font-weight:bold;">${icon} ${label}</div>
+                                <div style="color:#aaa; font-size:0.8rem; margin-top:2px;">${detail}</div>
+                            </div>`;
+                        };
+                        listEl.innerHTML = [
+                            badge(chk.python_ok && chk.ram_ok, 'Python & System', 'Python ' + (chk.python_version || '?') + (chk.ram_gb ? ' | ' + chk.ram_gb + ' GB RAM' : '')),
+                            badge(chk.packages_ok, 'KI-Runtime (TFLite)', chk.packages_ok ? chk.tflite_backend : ('Fehlt/Update nötig: ' + (chk.packages_missing || []).join(', '))),
+                            badge(chk.tflite_ok, 'V3.0 Modell (.tflite)', chk.tflite_msg || ''),
+                            badge(chk.csv_ok, 'V3.0 Artenkatalog (.csv)', chk.csv_msg || ''),
+                            badge(chk.dict_v3_ok, 'Wörterbuch & Fallback', (chk.dict_v3_ok ? 'V3.0-migriert' : (chk.dict_legacy_count + ' V2.4-Namen (Auto-Migration bereit)')) + (chk.v24_fallback_available ? ' | V2.4-Fallback bereit' : ''))
+                        ].join('');
+                    }
+
+                    if (progBox) {
+                        if (st.running) {
+                            progBox.style.display = 'block';
+                            progMsg.innerText = st.message || 'Einrichtung läuft...';
+                            progPct.innerText = (st.progress_pct || 0) + '%';
+                            progBar.style.width = (st.progress_pct || 0) + '%';
+                            if (setupBtn) {
+                                setupBtn.disabled = true;
+                                setupBtn.innerText = '⏳ Automatische Einrichtung läuft...';
+                            }
+                        } else {
+                            if (st.step === 'error' && st.error) {
+                                progBox.style.display = 'block';
+                                progMsg.innerText = '⚠ ' + st.error;
+                                progPct.innerText = '';
+                                progBar.style.width = '0%';
+                            } else if (st.step === 'completed') {
+                                progBox.style.display = 'block';
+                                progMsg.innerText = '✔ ' + (st.message || 'Abgeschlossen');
+                                progPct.innerText = '100%';
+                                progBar.style.width = '100%';
+                            } else {
+                                progBox.style.display = 'none';
+                            }
+                            if (setupBtn) {
+                                setupBtn.disabled = false;
+                                setupBtn.innerText = data.v3_ready && !rt.fallback_active
+                                    ? '🔧 Systemvoraussetzungen & Wörterbuch erneut prüfen'
+                                    : '🔧 BirdNET V3.0 & Voraussetzungen automatisch einrichten';
+                            }
+                        }
+                    }
+
+                    const nextDelay = st.running ? 1500 : 8000;
+                    clearTimeout(modelEnvPollTimer);
+                    modelEnvPollTimer = setTimeout(refreshModelEnvironmentStatus, nextDelay);
+                })
+                .catch(() => {
+                    clearTimeout(modelEnvPollTimer);
+                    modelEnvPollTimer = setTimeout(refreshModelEnvironmentStatus, 8000);
+                });
+        }
+
+        function runModelAutoSetup() {
+            const btn = document.getElementById('btn-auto-setup-model');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = 'Starte Einrichtung...';
+            }
+            const sel = document.getElementById('preferred_birdnet_model');
+            if (sel) sel.value = 'auto';
+
+            fetch('/api/model/auto_setup', { method: 'POST' })
+                .then(r => r.json())
+                .then(d => {
+                    if (!d.success) {
+                        alert('Fehler: ' + (d.msg || 'Unbekannter Fehler'));
+                    }
+                    refreshModelEnvironmentStatus();
+                })
+                .catch(e => {
+                    alert('Netzwerkfehler: ' + e);
+                    refreshModelEnvironmentStatus();
+                });
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            refreshModelEnvironmentStatus();
+        });
+
         function checkModelUpdate() {
             const btn = document.getElementById('btn-check-update');
             const resDiv = document.getElementById('model-update-result');
@@ -1445,6 +1592,7 @@
                 device_hostname: document.getElementById('device_hostname').value,
                 station_name: document.getElementById('station_name').value,
                 mic_index: parseInt(document.getElementById('mic_index').value),
+                preferred_birdnet_model: document.getElementById('preferred_birdnet_model') ? document.getElementById('preferred_birdnet_model').value : 'auto',
                 archive_species: document.getElementById('archive_species').value,
                 max_archive_files: parseInt(document.getElementById('max_archive_files').value) || 0,
                 alarm_active: document.getElementById('alarm_active').checked,

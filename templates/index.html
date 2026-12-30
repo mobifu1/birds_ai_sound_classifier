@@ -683,7 +683,7 @@
                 let distBadgeStr = '';
                 let distTooltipPart = '';
                 if (det.estimated_distance !== undefined && det.estimated_distance !== null && !isNaN(det.estimated_distance)) {
-                    const distVal = Number(det.estimated_distance);
+                    const distVal = Math.min(3000, Number(det.estimated_distance));
                     if (distVal < 10) {
                         const decStr = distVal.toFixed(1).replace('.', ',');
                         distBadgeStr = `~${decStr}m`;

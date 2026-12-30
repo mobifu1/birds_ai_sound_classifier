@@ -52,7 +52,7 @@ BIRDWEATHER_ALGORITHM = "3p0"
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V2.0.0-RC2"
+APP_VERSION = "V2.0.0-RC3"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -7479,6 +7479,8 @@ def send_pushover_message(app_token, user_key, message, title=None):
 
 pushover_last_sent = {}
 
+MAX_RADAR_ESTIMATED_DISTANCE_M = 3000.0
+
 def calculate_distance(snr, max_snr, reference_distance):
     try:
         snr_val = float(snr)
@@ -7486,10 +7488,18 @@ def calculate_distance(snr, max_snr, reference_distance):
         ref_dist_val = float(reference_distance)
         if not math.isfinite(ref_dist_val) or ref_dist_val <= 0:
             ref_dist_val = 1.9
+        if not math.isfinite(snr_val) or not math.isfinite(max_snr_val):
+            return None
         exponent = (max_snr_val - snr_val) / 20.0
+        if exponent > 20.0:
+            return MAX_RADAR_ESTIMATED_DISTANCE_M
         dist = ref_dist_val * (10.0 ** exponent)
-        return dist if math.isfinite(dist) else None
-    except (ValueError, TypeError, OverflowError):
+        if not math.isfinite(dist):
+            return MAX_RADAR_ESTIMATED_DISTANCE_M
+        return min(dist, MAX_RADAR_ESTIMATED_DISTANCE_M)
+    except OverflowError:
+        return MAX_RADAR_ESTIMATED_DISTANCE_M
+    except (ValueError, TypeError):
         return None
 
 def check_species_match(species, rules_str, is_new_species=False):

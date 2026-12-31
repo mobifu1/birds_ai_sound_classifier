@@ -322,8 +322,8 @@
         </div>
 
         <div class="row">
-            <label>Entfernungsschätzung für folgende Vogelarten:<br><small>"Neu" zeigt die geschätzte Entfernung für neue Arten in der Datenbank | "Alle" zeigt die Entfernung bei allen Vogelarten | "Eichelhäher, Buntspecht" oder "Specht" für alle Spechtarten | "-Specht" Ein vorangestelltes Minus schließt diese Arten aus | "*Gans" Ein vorangestellter Stern gruppiert diese Arten | kommaseparierte Kombinationen sind ebenfalls möglich</small></label>
-            <input type="text" id="radar_distance_species" value="{{ s.get('radar_distance_species', '') }}" placeholder="z.B. Alle oder Kranich, *Gans, -Haussperling">
+            <label>Entfernungsschätzung für folgende Vogelarten:<br><small>"Eichelhäher, Buntspecht" oder "Specht" für alle Spechtarten | "-Specht" Ein vorangestelltes Minus schließt diese Arten aus | "*Gans" Ein vorangestellter Stern gruppiert diese Arten | kommaseparierte Kombinationen sind ebenfalls möglich</small></label>
+            <input type="text" id="radar_distance_species" value="{{ s.get('radar_distance_species', '') }}" placeholder="z.B. Kranich, *Gans, *Ente, -Haussperling">
         </div>
 
         <div class="row">
@@ -1592,7 +1592,20 @@
                     return (isNaN(p) || p < 0) ? 7.0 : p;
                 })(),
                 radar_snr_min: parseFloat(document.getElementById('radar_snr_min').value),
-                radar_distance_species: document.getElementById('radar_distance_species').value.trim(),
+                radar_distance_species: (function() {
+                    const el = document.getElementById('radar_distance_species');
+                    const cleaned = el.value
+                        .split(',')
+                        .map(s => s.trim())
+                        .filter(s => {
+                            if (!s) return false;
+                            const norm = s.replace(/^-+/, '').trim().toLowerCase();
+                            return norm !== 'alle' && norm !== 'neu';
+                        })
+                        .join(', ');
+                    el.value = cleaned;
+                    return cleaned;
+                })(),
                 barchart_max_calls_weekly: (function() {
                     const v = document.getElementById('barchart_max_calls_weekly').value.trim();
                     if (v.toLowerCase() === 'auto') return 'auto';

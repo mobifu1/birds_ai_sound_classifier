@@ -52,7 +52,7 @@ BIRDWEATHER_ALGORITHM = "3p0"
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V2.0.0"
+APP_VERSION = "V2.0.1-RC1"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
@@ -89,6 +89,9 @@ latest_queue_length = 0
 
 # --- MULTIPROCESSING GLOBALS ---
 log_queue_global = None
+live_radar_queue_global = None
+live_radar_telemetry = {}
+live_radar_lock = threading.Lock()
 shared_audio_level_global = None
 shared_queue_length_global = None
 shared_waterfall_global = None
@@ -98,6 +101,63 @@ monitor_process = None
 zc = None
 zc_info = None
 # -------------------------------
+
+def _apply_live_radar_event(payload):
+    if not isinstance(payload, dict):
+        return
+    action = payload.get("action")
+    with live_radar_lock:
+        if action == "update":
+            sp = payload.get("species")
+            if sp:
+                live_radar_telemetry[sp] = {
+                    "snr": float(payload.get("snr", 0.0)),
+                    "confidence": float(payload.get("confidence", 0.0)),
+                    "timestamp": str(payload.get("timestamp", "")),
+                    "geo_prob": float(payload.get("geo_prob", 0.0)),
+                    "updated_epoch": float(payload.get("updated_epoch", time.time()))
+                }
+        elif action == "clear_species":
+            sp = payload.get("species")
+            if sp:
+                live_radar_telemetry.pop(sp, None)
+        elif action == "clear_all":
+            live_radar_telemetry.clear()
+
+def publish_live_radar_event(payload):
+    if live_radar_queue_global is not None:
+        try:
+            live_radar_queue_global.put_nowait(payload)
+        except Exception:
+            pass
+    else:
+        _apply_live_radar_event(payload)
+
+def drain_live_radar_queue():
+    if live_radar_queue_global is None:
+        return
+    while True:
+        try:
+            item = live_radar_queue_global.get_nowait()
+            _apply_live_radar_event(item)
+        except queue.Empty:
+            break
+        except Exception:
+            break
+
+def sanitize_radar_distance_species(rules_str):
+    if not rules_str:
+        return ""
+    cleaned = []
+    for part in str(rules_str).split(','):
+        token = part.strip()
+        if not token:
+            continue
+        norm = token.lstrip('-').strip().lower()
+        if norm in ("alle", "neu"):
+            continue
+        cleaned.append(token)
+    return ", ".join(cleaned)
 WATERFALL_HEIGHT = 150
 MAX_FREQ = 20000
 freq_resolution = RATE / CHUNK
@@ -1628,6 +1688,11 @@ def load_settings():
             if "radar_distance_species" not in data:
                 data["radar_distance_species"] = ""
                 changed = True
+            else:
+                sanitized_dist_sp = sanitize_radar_distance_species(data.get("radar_distance_species", ""))
+                if sanitized_dist_sp != data.get("radar_distance_species", ""):
+                    data["radar_distance_species"] = sanitized_dist_sp
+                    changed = True
             if "preferred_birdnet_model" not in data:
                 data["preferred_birdnet_model"] = "auto"
                 changed = True
@@ -2234,6 +2299,7 @@ class AudioMonitor:
         ts_db = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         ts_file = now_dt.strftime("%y-%m-%d-%H-%M-%S")
         save_detection(species, confidence, calculated_snr, ts_db, geo_prob)
+        publish_live_radar_event({"action": "clear_species", "species": species})
         
         threading.Thread(target=check_and_send_pushover, args=(species, confidence, is_new_species), daemon=True).start()
         
@@ -2640,6 +2706,8 @@ class AudioMonitor:
 
                 if valid_detections:
                     current_detected_species = set()
+                    live_radar_candidates = {}
+                    radar_dist_rules = sanitize_radar_distance_species(settings.get("radar_distance_species", ""))
                     existing_de_translations = {
                         str(v.get("translation", "")).strip().lower()
                         for v in full_bird_dict.values()
@@ -2763,12 +2831,39 @@ class AudioMonitor:
                                         self._commit_detection(current_det_data)
                                     else:
                                         self._commit_detection(pending_detections[species])
+                                        prev_cand = live_radar_candidates.get(species)
+                                        if prev_cand is None or confidence > prev_cand['confidence']:
+                                            live_radar_candidates[species] = current_det_data
                                     previous_detected_species.add(species)
                                     del pending_detections[species]
                                 elif species in previous_detected_species:
-                                    pass
+                                    prev_cand = live_radar_candidates.get(species)
+                                    if prev_cand is None or confidence > prev_cand['confidence']:
+                                        live_radar_candidates[species] = current_det_data
                                 else:
                                     pending_detections[species] = current_det_data
+
+                    # Live-SNR-Nachführung für aktive Überflüge (ohne neuen DB-Eintrag und ohne BirdWeather-Upload)
+                    if live_radar_candidates and radar_dist_rules:
+                        has_unlisted_species_in_chunk = any(
+                            not check_species_match(sp_chk, radar_dist_rules, is_new_species=False, allow_wildcards=False)[0]
+                            for sp_chk in current_detected_species
+                        )
+                        if not has_unlisted_species_in_chunk:
+                            now_live_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            now_live_epoch = time.time()
+                            for sp_live, cand_det in live_radar_candidates.items():
+                                is_dist_sp, _ = check_species_match(sp_live, radar_dist_rules, is_new_species=False, allow_wildcards=False)
+                                if is_dist_sp:
+                                    publish_live_radar_event({
+                                        "action": "update",
+                                        "species": sp_live,
+                                        "snr": float(cand_det['snr']),
+                                        "confidence": float(cand_det['confidence']),
+                                        "timestamp": now_live_ts,
+                                        "geo_prob": float(cand_det.get('geo_prob', 0.0)),
+                                        "updated_epoch": now_live_epoch
+                                    })
 
                     # Commit pending detections that are not in current chunk (they stopped singing or dropped below threshold)
                     for sp in list(pending_detections.keys()):
@@ -6879,7 +6974,7 @@ def api_save_settings():
     save_setting("radar_air_absorption", air_abs_val)
     save_setting("radar_snr_min", data.get("radar_snr_min", 5.0))
     if "radar_distance_species" in data:
-        save_setting("radar_distance_species", str(data.get("radar_distance_species", "")).strip())
+        save_setting("radar_distance_species", sanitize_radar_distance_species(data.get("radar_distance_species", "")))
     raw_barchart_max = data.get("barchart_max_calls_weekly", 3000)
     if isinstance(raw_barchart_max, str) and raw_barchart_max.strip().lower() == "auto":
         save_setting("barchart_max_calls_weekly", "auto")
@@ -7577,7 +7672,7 @@ def calculate_distance(snr, max_snr, reference_distance, air_absorption_db_per_k
     except (ValueError, TypeError):
         return None
 
-def check_species_match(species, rules_str, is_new_species=False):
+def check_species_match(species, rules_str, is_new_species=False, allow_wildcards=True):
     if not rules_str:
         return False, None
         
@@ -7588,8 +7683,13 @@ def check_species_match(species, rules_str, is_new_species=False):
     
     for r in rules:
         if r.startswith('-'):
-            excludes.append(r[1:])
+            ex_tok = r[1:].strip()
+            if not allow_wildcards and ex_tok in ("alle", "neu"):
+                continue
+            excludes.append(ex_tok)
         else:
+            if not allow_wildcards and r in ("alle", "neu"):
+                continue
             includes.append(r)
             
     species_lower = species.lower()
@@ -7604,9 +7704,9 @@ def check_species_match(species, rules_str, is_new_species=False):
         return False, None
         
     for inc in includes:
-        if inc == "alle":
+        if allow_wildcards and inc == "alle":
             return True, species_lower
-        elif inc == "neu" and is_new_species:
+        elif allow_wildcards and inc == "neu" and is_new_species:
             return True, species_lower
         elif inc.startswith('*'):
             group_name = inc[1:]
@@ -8001,6 +8101,7 @@ def api_control_bulk_rename_species():
                     os.replace(old_latest, new_latest)
                 except Exception:
                     pass
+        _apply_live_radar_event({"action": "clear_species", "species": old_species})
 
     except Exception as e:
         conn.rollback()
@@ -8710,11 +8811,12 @@ def api_live_audio():
     return abort(404)
 
 
-def run_audio_process(running_event, log_q, shared_al, shared_ql, shared_wf, reload_event=None):
-    global log_queue_global, shared_audio_level_global, shared_queue_length_global, shared_waterfall_global
+def run_audio_process(running_event, log_q, shared_al, shared_ql, shared_wf, reload_event=None, live_radar_q=None):
+    global log_queue_global, live_radar_queue_global, shared_audio_level_global, shared_queue_length_global, shared_waterfall_global
     global analyzer, reload_analyzer_event
 
     log_queue_global = log_q
+    live_radar_queue_global = live_radar_q
     shared_audio_level_global = shared_al
     shared_queue_length_global = shared_ql
     shared_waterfall_global = shared_wf
@@ -8785,6 +8887,7 @@ def api_control_dbreset():
         c.execute("DELETE FROM detections")
         conn.commit()
         conn.close()
+        _apply_live_radar_event({"action": "clear_all"})
         
         deleted_files = 0
         for sub in ("archive", os.path.join("archive", "highscore"), "latest"):
@@ -8811,6 +8914,7 @@ def api_control_dbbackup():
 
 @app.route('/api/top_species')
 def api_top_species():
+    drain_live_radar_queue()
     s = load_settings()
     max_birds = int(s.get("radar_max_birds", 10))
     radar_time_range = int(s.get("radar_time_range", 24))
@@ -8831,7 +8935,7 @@ def api_top_species():
             radar_air_absorption = 7.0
     except (ValueError, TypeError):
         radar_air_absorption = 7.0
-    radar_distance_species = str(s.get("radar_distance_species", "")).strip()
+    radar_distance_species = sanitize_radar_distance_species(s.get("radar_distance_species", ""))
     
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
@@ -8861,6 +8965,8 @@ def api_top_species():
     """
     c.execute(query)
     raw_data = c.fetchall()
+    with live_radar_lock:
+        live_snapshot = dict(live_radar_telemetry)
     top_data = []
     for r in raw_data:
         snr_val = r[2]
@@ -8896,6 +9002,8 @@ def api_top_species():
         if conf_val > 1.0:
             conf_val = min(conf_val / 100.0, 1.0)
             
+        ts_val = r[4]
+
         geo_prob_val = r[5] if len(r) > 5 and r[5] is not None else 0.0
         if isinstance(geo_prob_val, bytes):
             import struct
@@ -8911,9 +9019,21 @@ def api_top_species():
 
         est_dist = None
         if radar_distance_species:
-            is_sp_new_today = r[0] in new_species_today_set
-            dist_match, _ = check_species_match(r[0], radar_distance_species, is_sp_new_today)
+            dist_match, _ = check_species_match(r[0], radar_distance_species, is_new_species=False, allow_wildcards=False)
             if dist_match:
+                live_entry = live_snapshot.get(r[0])
+                if live_entry is not None:
+                    live_ts = str(live_entry.get("timestamp", "")).split(".")[0]
+                    db_ts = str(ts_val or "").split(".")[0]
+                    if not db_ts or (live_ts and live_ts >= db_ts):
+                        snr_val = float(live_entry.get("snr", snr_val))
+                        live_conf = float(live_entry.get("confidence", conf_val))
+                        if live_conf > 1.0:
+                            live_conf = min(live_conf / 100.0, 1.0)
+                        conf_val = live_conf
+                        if live_ts:
+                            ts_val = live_ts
+                        geo_prob_val = float(live_entry.get("geo_prob", geo_prob_val))
                 calc_d = calculate_distance(float(snr_val), radar_snr_max, radar_snr_max_distance, radar_air_absorption)
                 if calc_d is not None and math.isfinite(calc_d):
                     est_dist = round(calc_d, 2)
@@ -8923,7 +9043,7 @@ def api_top_species():
             "count": r[1], 
             "snr": float(snr_val),
             "confidence": float(conf_val),
-            "timestamp": r[4],
+            "timestamp": ts_val,
             "geo_prob": float(geo_prob_val),
             "estimated_distance": est_dist
         })
@@ -9023,6 +9143,7 @@ def api_detections_delete():
         
         if row:
             old_species, old_ts = row
+            _apply_live_radar_event({"action": "clear_species", "species": old_species})
             try:
                 dt = datetime.datetime.strptime(old_ts, "%Y-%m-%d %H:%M:%S")
                 fn_ts = dt.strftime("%y-%m-%d-%H-%M-%S")
@@ -9072,6 +9193,7 @@ def api_detections_update():
         
         if row:
             old_species, old_ts = row
+            _apply_live_radar_event({"action": "clear_species", "species": old_species})
             new_species = data['species']
             if old_species != new_species:
                 try:
@@ -9119,6 +9241,7 @@ def api_detections_add():
                   (data['species'], data['timestamp'], 1.0))
         conn.commit()
         conn.close()
+        _apply_live_radar_event({"action": "clear_species", "species": data['species']})
         return jsonify({"success": True, "msg": "Eintrag manuell hinzugefügt."})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)})
@@ -9754,6 +9877,7 @@ def report_version_update_thread():
 
 def log_reader_thread():
     while True:
+        drain_live_radar_queue()
         if log_queue_global is not None:
             try:
                 # get_nowait can throw queue.Empty from stdlib queue, but log_queue_global is multiprocessing.Queue
@@ -9848,6 +9972,7 @@ if __name__ == '__main__':
     
     # Initialize shared multiprocessing variables
     log_queue_global = mp.Queue()
+    live_radar_queue_global = mp.Queue()
     shared_audio_level_global = mp.Value('i', 0)
     shared_queue_length_global = mp.Value('i', 0)
     shared_waterfall_global = mp.Array('f', WATERFALL_HEIGHT * max_bin)
@@ -9883,7 +10008,8 @@ if __name__ == '__main__':
         shared_audio_level_global,
         shared_queue_length_global,
         shared_waterfall_global,
-        reload_analyzer_event
+        reload_analyzer_event,
+        live_radar_queue_global
     ))
     monitor_process.daemon = True
     monitor_process.start()

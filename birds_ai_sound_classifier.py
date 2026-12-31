@@ -52,7 +52,7 @@ BIRDWEATHER_ALGORITHM = "3p0"
 START_TIME = time.time()
 
 # --- KONFIGURATION ---
-APP_VERSION = "V2.0.0-RC4"
+APP_VERSION = "V2.0.0"
 COUNTERAPI_URL = "https://api.counterapi.dev/v2/birds_ai_sound_classifier/birds_ai_sound_classifier"
 COUNTERAPI_TOKEN = "ut_lzriKTlSuUcOse5rqmKUp23OoXKwpbA0rYiMDHQm"
 VERSION_YEAR = "2026"
